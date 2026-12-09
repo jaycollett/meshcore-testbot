@@ -1322,14 +1322,14 @@ TEST_F(GeoBotTest, OlderNamesFileWithoutLocationsStillLoads) {
 
 TEST_F(GeoBotTest, OptionsRoundTripAndOldRecordsMeanDefaults) {
   armGeo();
-  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 0, maxhops 0");
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 0, maxhops 0, chan (key)");
   cli("bot dist off"); cli("bot screen off"); cli("bot units km");
   flushSave();
   ChatBot again;
   again.begin(&fs, this, sendFn, jitterFn);
   CliReplyBuf buf;
   botCLI(again, "opts", buf.reply());
-  EXPECT_STREQ(buf.reply(), "bot opts: dist off, screen off, units km, budget 0, maxhops 0");
+  EXPECT_STREQ(buf.reply(), "bot opts: dist off, screen off, units km, budget 0, maxhops 0, chan (key)");
   EXPECT_EQ(cli("bot dist maybe"), "Err - usage: bot dist on|off");
   EXPECT_EQ(cli("bot units furlongs"), "Err - usage: bot units mi|km");
 }
@@ -1596,4 +1596,40 @@ TEST_F(GeoBotTest, ScreenWakesWhenTheTestArrivesNotWhenTheReplyIsSent) {
   deliver();
   EXPECT_EQ(all_sent.size(), 1u);
   EXPECT_FALSE(bot.takeScreenWake());     // nothing touches the display at transmit time
+}
+
+TEST_F(BotTest, HashtagChannelNameIsKeptAndShownButAKeyIsNot) {
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan (none)");
+  EXPECT_EQ(cli("bot chan #bottest").substr(0, 11), "OK - chan h");
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan #bottest");
+  flushSave();
+  ChatBot again;
+  again.begin(&fs, this, sendFn, jitterFn);
+  EXPECT_STREQ(again.getChanName(), "#bottest");
+
+  cli((std::string("bot chan ") + HEX16).c_str());
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan (key)");
+  cli("bot chan off");
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan (none)");
+}
+
+TEST_F(BotTest, OlderRecordGainsTheChannelNameWhenTheSameChannelIsSetAgain) {
+  ASSERT_TRUE(bot.setChannel("#bottest"));
+  bot.setEnabled(true);
+  flushSave();
+  // rewrite as a v4 record (80-byte payload): no channel name
+  auto& f = fs.files[BOT_CFG_FILE];
+  std::vector<uint8_t> v4(f.begin(), f.begin() + BOT_CFG_V4_PAYLOAD_BYTES);
+  v4[4] = 4;
+  uint16_t crc = crc16_ccitt(v4.data(), v4.size());
+  v4.push_back((uint8_t)(crc & 0xFF));
+  v4.push_back((uint8_t)(crc >> 8));
+  f.assign(v4.begin(), v4.end());
+  ChatBot old;
+  old.begin(&fs, this, sendFn, jitterFn);
+  EXPECT_TRUE(old.isEnabled());
+  EXPECT_EQ(old.getBudget(), BOT_DEFAULT_BUDGET);
+  EXPECT_STREQ(old.getChanName(), "");
+  ASSERT_TRUE(old.setChannel("#bottest"));          // same key as before
+  EXPECT_STREQ(old.getChanName(), "#bottest");
 }

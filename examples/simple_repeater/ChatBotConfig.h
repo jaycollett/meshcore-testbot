@@ -9,7 +9,8 @@
 
 #define BOT_CFG_FILE          "/bot_cfg"
 #define BOT_CFG_MAGIC         "BOTC"
-#define BOT_CFG_VERSION       4   // v1, v2 and v3 records still load
+#define BOT_CFG_VERSION       5   // v1 to v4 records still load
+#define BOT_CHAN_NAME_MAX     15  // "#name", NUL not included
 
 #define BOT_NAME_MAX          16   // reply name, NUL not included
 #define BOT_TRIGGER_MAX       15   // custom trigger word, NUL not included
@@ -82,9 +83,10 @@
 #define BOT_REPLY_BUF         (BOT_TEXT_MAX + 6)
 
 // Persisted record: magic + version + enabled + name + PSK length + PSK, then
-// (v2) option bits + cooldown, then a trailing CRC-16 over the payload. The
-// channel name is deliberately NOT stored: it is only a command-time input to
-// the key derivation.
+// (v2) option bits + cooldown, then a trailing CRC-16 over the payload. A
+// hashtag channel's name is kept (v5) so tools can show which channel is set;
+// it is public by design, since the key is derived from it. A private
+// channel has no name here, only its key.
 struct BotCfgRecordV1 {
   char     magic[4];                //  0  "BOTC"
   uint8_t  version;                 //  4  1
@@ -131,7 +133,7 @@ struct BotCfgRecordV3 {
 static_assert(sizeof(BotCfgRecordV3) == BOT_CFG_V3_PAYLOAD_BYTES,
               "the v3 bot config record is frozen at 76 bytes");
 
-struct BotCfgRecord {
+struct BotCfgRecordV4 {
   char     magic[4];                //  0  "BOTC"
   uint8_t  version;                 //  4  4
   uint8_t  enabled;                 //  5
@@ -146,9 +148,30 @@ struct BotCfgRecord {
   uint8_t  max_hops;                // 77  0 = any distance
   uint8_t  reserved[2];             // 78  0
 };                                   // = 80 B
-#define BOT_CFG_PAYLOAD_BYTES 80
-#define BOT_CFG_RECORD_BYTES  82   // payload + 2 B CRC-16
+#define BOT_CFG_V4_PAYLOAD_BYTES 80
+#define BOT_CFG_V4_RECORD_BYTES  82
+static_assert(sizeof(BotCfgRecordV4) == BOT_CFG_V4_PAYLOAD_BYTES,
+              "the v4 bot config record is frozen at 80 bytes");
+
+struct BotCfgRecord {
+  char     magic[4];                //  0  "BOTC"
+  uint8_t  version;                 //  4  5
+  uint8_t  enabled;                 //  5
+  char     name[BOT_NAME_MAX + 1];  //  6  17 B
+  uint8_t  psk_len;                 // 23  0 (no channel), 16 or 32
+  uint8_t  psk[32];                 // 24  zero-padded
+  uint8_t  opts;                    // 56  BOT_OPT_* bits
+  uint8_t  opts2;                   // 57  BOT_OPT2_* bits (0 in older records)
+  uint16_t cooldown_s;              // 58  0..BOT_COOLDOWN_MAX_S
+  char     trigger[BOT_TRIGGER_MAX + 1]; // 60  lowercase, "" = none
+  uint8_t  budget;                  // 76  replies per 10 min, 0 = no limit
+  uint8_t  max_hops;                // 77  0 = any distance
+  uint8_t  reserved[2];             // 78  0
+  char     chan_name[BOT_CHAN_NAME_MAX + 1]; // 80  "#name" of a hashtag channel, "" otherwise
+};                                   // = 96 B
+#define BOT_CFG_PAYLOAD_BYTES 96
+#define BOT_CFG_RECORD_BYTES  98   // payload + 2 B CRC-16
 static_assert(sizeof(BotCfgRecord) == BOT_CFG_PAYLOAD_BYTES,
-              "the bot config record is frozen at 80 bytes");
+              "the bot config record is frozen at 96 bytes");
 
 #endif // _CHAT_BOT_CONFIG_H

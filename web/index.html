@@ -324,6 +324,10 @@
     $('screenOn').checked = o.screen !== 'off';
     $('units').value = o.units === 'km' ? 'km' : 'mi';
     current.hasBudget = o.budget !== undefined;
+    // a hashtag channel's name is stored on the node; a private key never is
+    if (o.chan && o.chan.startsWith('#')) { $('chanKind').value = 'hash'; $('chanName').value = o.chan; }
+    else $('chanName').value = '';
+    current.chanShown = $('chanName').value;
     if (current.hasBudget) { $('budget').value = parseInt(o.budget, 10); $('maxhops').value = parseInt(o.maxhops || '0', 10); }
 
     $('nodeName').value = current.name || '';
@@ -343,7 +347,7 @@
     $('yieldOn').checked = f.yield !== 'off';
     $('cooldown').value = parseInt(f.cooldown || '30', 10);
     const chanSet = f.chan && f.chan !== '(none)';
-    $('saveStatus').textContent = chanSet ? 'A channel is already set (' + f.chan + '). Leave the channel box empty to keep it.' : '';
+    $('saveStatus').textContent = chanSet && !$('chanName').value ? 'A channel is already set (' + f.chan + '), but the node has no name for it (a private key, or set before this update). Leave the box empty to keep it, or type it again.' : '';
     $('saveStatus').className = 'status';
     setConnected(true, 'Connected to ' + (current.name || 'node'), 'ok');
     updatePreview(); updateKey();
@@ -434,7 +438,9 @@
     if (rep !== current.repeat) out.push('set repeat ' + rep);
 
     const ch = $('chanName').value.trim();
-    if (ch) {
+    if (ch && ch === current.chanShown) {
+      // unchanged: nothing to send
+    } else if (ch) {
       if ($('chanKind').value === 'hash') {
         const nmc = ch.startsWith('#') ? ch : '#' + ch;
         if (nmc.length < 2 || nmc.length > 15 || /[\s,="]/.test(nmc)) return fail('Channel name: up to 14 characters after the #, no spaces or commas.');

@@ -104,10 +104,11 @@ The log is kept in RAM only. On a board with a display, a button click while
 the screen is on switches to a second page with the last test's hops, one per
 line.
 
-`bot opts` shows the remaining options:
+`bot opts` shows the remaining options. `chan` is the name of a hashtag
+channel, `(key)` for a private channel (its key is never shown) or `(none)`:
 
 ```
-bot opts: dist on, screen on, units mi, budget 20, maxhops 0
+bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan #mytest
 ```
 
 The status line:

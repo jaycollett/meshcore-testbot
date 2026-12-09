@@ -44,6 +44,7 @@ private:
   uint8_t opts2;            // BOT_OPT2_* bits
   uint16_t cooldown_s;      // per-sender window, 0 = off
   char trigger[BOT_TRIGGER_MAX + 1];   // extra word answered like "test", "" = none
+  char chan_name[BOT_CHAN_NAME_MAX + 1];   // "#name" of a hashtag channel, "" for a key or none
 
   // One reply waits here for its jitter delay instead of going straight into
   // the outbound queue, so it can still be dropped if another bot answers the
@@ -183,6 +184,7 @@ public:
   void formatLog(char* out, size_t cap) const;
   bool formatLogEntry(int n, char* out, size_t cap) const;
 
+  const char* getChanName() const { return chan_name; }
   uint8_t getBudget() const { return budget; }
   uint8_t getMaxHops() const { return max_hops; }
   void setBudget(uint8_t n);

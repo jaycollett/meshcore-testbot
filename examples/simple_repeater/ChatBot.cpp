@@ -38,6 +38,7 @@ void ChatBot::resetToDefaults() {
   screen_wake = false;
   cooldown_s = BOT_DEFAULT_COOLDOWN_S;
   memset(trigger, 0, sizeof(trigger));
+  memset(chan_name, 0, sizeof(chan_name));
   memset(&pending, 0, sizeof(pending));
   memset(recent, 0, sizeof(recent));
   yielded = 0;
@@ -633,7 +634,16 @@ bool ChatBot::setChannel(const char* value) {
   uint8_t key[PUB_KEY_SIZE];
   uint8_t len, hash;
   if (!parseChannelSpec(value, key, &len, &hash)) return false;
-  if (len == psk_len && hash == chan_hash && memcmp(psk, key, sizeof(psk)) == 0) return true;
+  char nm[sizeof(chan_name)];
+  memset(nm, 0, sizeof(nm));
+  if (value[0] == '#' && strlen(value) <= BOT_CHAN_NAME_MAX) strcpy(nm, value);
+  const bool same_name = memcmp(nm, chan_name, sizeof(nm)) == 0;
+  if (len == psk_len && hash == chan_hash && memcmp(psk, key, sizeof(psk)) == 0) {
+    // same key: still remember the name (a record from older firmware has none)
+    if (!same_name) { memcpy(chan_name, nm, sizeof(nm)); save_flag.markDirty(); }
+    return true;
+  }
+  memcpy(chan_name, nm, sizeof(nm));
   cancelPending();
   memcpy(psk, key, sizeof(psk));   // parseChannelSpec zero-pads the 16-byte form
   psk_len = len;
@@ -645,6 +655,7 @@ bool ChatBot::setChannel(const char* value) {
 void ChatBot::clearChannel() {
   cancelPending();
   if (psk_len == 0) return;
+  memset(chan_name, 0, sizeof(chan_name));
   memset(psk, 0, sizeof(psk));
   psk_len = 0;
   chan_hash = 0;
@@ -916,6 +927,7 @@ static size_t botReadRecord(File& f, uint8_t* raw /* >= BOT_CFG_RECORD_BYTES + 1
   size_t payload;
   uint8_t version;
   if (n == BOT_CFG_RECORD_BYTES) { payload = BOT_CFG_PAYLOAD_BYTES; version = BOT_CFG_VERSION; }
+  else if (n == BOT_CFG_V4_RECORD_BYTES) { payload = BOT_CFG_V4_PAYLOAD_BYTES; version = 4; }
   else if (n == BOT_CFG_V3_RECORD_BYTES) { payload = BOT_CFG_V3_PAYLOAD_BYTES; version = 3; }
   else if (n == BOT_CFG_V2_RECORD_BYTES) { payload = BOT_CFG_V2_PAYLOAD_BYTES; version = 2; }
   else if (n == BOT_CFG_V1_RECORD_BYTES) { payload = BOT_CFG_V1_PAYLOAD_BYTES; version = 1; }
@@ -933,9 +945,14 @@ static size_t botReadRecord(File& f, uint8_t* raw /* >= BOT_CFG_RECORD_BYTES + 1
     if (memchr(rec.trigger, 0, sizeof(rec.trigger)) == NULL) return 0;
     if (rec.trigger[0] && !validTrigger(rec.trigger)) return 0;
   }
+  if (version >= 4) {
+    const BotCfgRecordV4& rec = *(const BotCfgRecordV4*)raw;   // v5 shares the v4 prefix
+    if (rec.budget > BOT_BUDGET_MAX || rec.max_hops > BOT_MAXHOPS_MAX) return 0;
+  }
   if (version == BOT_CFG_VERSION) {
     const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
-    if (rec.budget > BOT_BUDGET_MAX || rec.max_hops > BOT_MAXHOPS_MAX) return 0;
+    if (memchr(rec.chan_name, 0, sizeof(rec.chan_name)) == NULL) return 0;
+    if (rec.chan_name[0] && rec.chan_name[0] != '#') return 0;
   }
   return payload;
 }
@@ -956,6 +973,7 @@ static bool botWriteFile(File& f, void* ctx) {
   memcpy(rec.trigger, bot.getTrigger(), sizeof(rec.trigger));
   rec.budget = bot.getBudget();
   rec.max_hops = bot.getMaxHops();
+  memcpy(rec.chan_name, bot.getChanName(), sizeof(rec.chan_name));
   uint16_t crc = crc16_ccitt((const uint8_t*)&rec, sizeof(rec));
   return f.write((const uint8_t*)&rec, sizeof(rec)) == sizeof(rec)
       && f.write((const uint8_t*)&crc, sizeof(crc)) == sizeof(crc);
@@ -1005,10 +1023,14 @@ void ChatBot::load(FILESYSTEM* fs) {
     memcpy(trigger, rec.trigger, sizeof(trigger));
     opts2 = rec.opts2 & BOT_OPT2_ALL;
   }
-  if (payload == BOT_CFG_PAYLOAD_BYTES) {
-    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+  if (payload >= BOT_CFG_V4_PAYLOAD_BYTES) {
+    const BotCfgRecordV4& rec = *(const BotCfgRecordV4*)raw;
     budget = rec.budget;
     max_hops = rec.max_hops;
+  }
+  if (payload == BOT_CFG_PAYLOAD_BYTES) {
+    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+    memcpy(chan_name, rec.chan_name, sizeof(chan_name));
   } else {
     save_flag.markDirty();   // upgrade an older record in place; new fields keep defaults
   }
@@ -1112,10 +1134,11 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     snprintf(reply, CLI_REPLY_MAX, "OK - %s %s", verb, on ? "on" : "off");
   } else if (strcmp(verb, "opts") == 0) {
     if (!cliNoExtra(p, reply, "Err - usage: bot opts")) return;
-    snprintf(reply, CLI_REPLY_MAX, "bot opts: dist %s, screen %s, units %s, budget %u, maxhops %u",
+    snprintf(reply, CLI_REPLY_MAX, "bot opts: dist %s, screen %s, units %s, budget %u, maxhops %u, chan %s",
              bot.hasOption2(BOT_OPT2_DIST_OFF) ? "off" : "on",
              bot.hasOption2(BOT_OPT2_SCREEN_OFF) ? "off" : "on", bot.hasOption2(BOT_OPT2_KM) ? "km" : "mi",
-             (unsigned)bot.getBudget(), (unsigned)bot.getMaxHops());
+             (unsigned)bot.getBudget(), (unsigned)bot.getMaxHops(),
+             bot.getChanName()[0] ? bot.getChanName() : bot.getPskLen() ? "(key)" : "(none)");
   } else if (strcmp(verb, "dist") == 0 || strcmp(verb, "screen") == 0) {
     const uint8_t bit = verb[0] == 'd' ? BOT_OPT2_DIST_OFF : BOT_OPT2_SCREEN_OFF;
     char* arg = nextToken(&p);
