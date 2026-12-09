@@ -28,7 +28,16 @@ This is a fork of [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore)
 7. A CI workflow that runs the bot's unit tests and builds repeater firmware
    for Heltec V4 / V4 TFT / V3 and RAK4631; tags publish a release.
 
-## Flashing (Heltec V4)
+## Easiest: the web page
+
+Open **https://jaycollett.github.io/meshcore-testbot/** in Chrome or Edge on a
+computer, plug the board in over USB, and follow the four steps: flash,
+connect, fill in the form (node name, password, radio preset, test channel,
+trigger word, repeat on/off), and try it. The page talks to the node over
+Web Serial; nothing is sent anywhere else. The page lives in
+[`web/index.html`](./web/index.html) and is published with each release.
+
+## Flashing by hand (Heltec V4)
 
 1. Get `heltec_v4_repeater-<version>-merged.bin` from Releases (or the
    workflow run's artifacts).
@@ -46,7 +55,7 @@ This is a fork of [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore)
 3. Later updates can use the plain (non-merged) `.bin`, or the fork's OTA
    (see [OTA.md](./OTA.md)).
 
-## Setup (serial console or remote admin CLI)
+## Setup by hand (serial console or remote admin CLI)
 
 ```
 password <new admin password>         # change the default first

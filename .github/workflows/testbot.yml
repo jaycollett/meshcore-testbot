@@ -75,3 +75,50 @@ jobs:
             --target "${GITHUB_SHA}" \
             --title "${TAG}" \
             --notes "Repeater firmware with the test bot. Flash the -merged.bin on a fresh ESP32 board, or the .uf2 on nRF52. See TESTBOT.md."
+
+  # Publishes web/index.html (flash + setup page) with this release's ESP32
+  # firmware to GitHub Pages. One-time repo setting: Settings > Pages >
+  # Source: GitHub Actions.
+  pages:
+    if: startsWith(github.ref, 'refs/tags/testbot-v') || inputs.release_version != ''
+    needs: firmware
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Assemble site
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          VERSION="${RELEASE_VERSION:-${GITHUB_REF_NAME##*-v}}"
+          mkdir -p site/firmware
+          cp web/index.html site/
+          for env in heltec_v4_repeater heltec_v4_tft_repeater Heltec_v3_repeater; do
+            bin=$(ls out/${env}-*-merged.bin | head -1)
+            cp "$bin" "site/firmware/${env}-merged.bin"
+            cat > "site/firmware/${env}.json" <<JSON
+          {
+            "name": "MeshCore Test Bot (${env})",
+            "version": "${VERSION}",
+            "new_install_prompt_erase": true,
+            "builds": [
+              { "chipFamily": "ESP32-S3", "parts": [ { "path": "${env}-merged.bin", "offset": 0 } ] }
+            ]
+          }
+          JSON
+          done
+          ls -la site site/firmware
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4

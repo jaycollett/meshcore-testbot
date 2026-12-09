@@ -1,6 +1,7 @@
 > **Test bot fork.** This tree adds last-hop SNR, yield-to-other-bots and a
-> per-sender cooldown to the repeater's channel test bot. Start with
-> [TESTBOT.md](./TESTBOT.md). Everything below is the upstream fork's README.
+> per-sender cooldown to the repeater's channel test bot. Flash and set one up
+> from the browser at https://jaycollett.github.io/meshcore-testbot/, or start
+> with [TESTBOT.md](./TESTBOT.md). Everything below is the upstream fork's README.
 
 # MeshCore: Remote-Configurable Repeater Firmware
 
