@@ -125,6 +125,12 @@
     <label for="botName">Name shown in replies (optional)</label>
     <input id="botName" type="text" maxlength="16" placeholder="uses the node name">
 
+    <label for="layout">Reply layout</label>
+    <select id="layout">
+      <option value="split">Two messages: a quick summary, then one hop per line</option>
+      <option value="compact">One compact message</option>
+    </select>
+
     <label class="check"><input id="botOn" type="checkbox" checked><span><b>Bot on</b>Answer test messages on the channel above.</span></label>
     <label class="check"><input id="snrOn" type="checkbox" checked><span><b>Include signal (SNR)</b>Shows how well the bot heard the last hop.</span></label>
     <label class="check"><input id="heardOn" type="checkbox" checked><span><b>List every route ("heard via")</b>When a test arrives by more than one route, list each route's last repeater and its signal.</span></label>
@@ -275,6 +281,7 @@
     $('trigger').value = f.trigger && f.trigger !== '(none)' ? f.trigger : '';
     $('snrOn').checked = f.snr !== 'off';
     $('heardOn').checked = f.heard !== 'off';
+    $('layout').value = f.layout === 'compact' ? 'compact' : 'split';
     $('namesOn').checked = f.names !== 'off';
     $('yieldOn').checked = f.yield !== 'off';
     $('cooldown').value = parseInt(f.cooldown || '30', 10);
@@ -304,6 +311,7 @@
       : 'In the MeshCore app, open the channel and share it to see its secret key (hex). Paste it here. It goes only to your node.';
     updateKey();
   });
+  $('layout').addEventListener('change', updatePreview);
   for (const id of ['nodeName', 'botName', 'trigger', 'snrOn', 'heardOn', 'namesOn', 'chanName']) {
     $(id).addEventListener('input', () => { updatePreview(); updateKey(); });
   }
@@ -321,10 +329,18 @@
     const nm = $('botName').value.trim() || $('nodeName').value.trim() || 'TestBot';
     const snr = $('snrOn').checked ? ' snr 6.5' : '';
     const t = $('trigger').value.trim().toLowerCase();
-    const names = $('namesOn').checked;
-    const path = names ? 'Downtown > Ridge Top' : '1A2B 5438';
-    const heard = $('heardOn').checked ? '\n      heard 2x: ' + (names ? 'Ridge Top' : '5438') + ' 6.5, ' + (names ? 'Hospital' : 'A8B4') + ' -2' : '';
-    $('preview').textContent = 'You:  ' + (t || 'test') + '\nBot:  ' + nm + ': @[You] 2h' + snr + '\n      ' + path + heard;
+    const names = $('namesOn').checked, hrd = $('heardOn').checked;
+    const r1 = names ? 'Ridge Top' : '5438', r2 = names ? 'Hospital' : 'A8B4';
+    let out = 'You:  ' + (t || 'test') + '\n';
+    if ($('layout').value === 'split') {
+      out += 'Bot:  ' + nm + ': @[You] | 2 hops' + (snr ? ' | snr 6.5' : '') + (hrd ? ' | heard 2x' : '') + '\n';
+      out += 'Bot:  1A2B' + (names ? ': Downtown' : '') + '\n      5438' + (names ? ': Ridge Top' : '');
+      if (hrd) out += '\n      heard: ' + r1 + ' 6.5, ' + r2 + ' -2';
+    } else {
+      out += 'Bot:  ' + nm + ': @[You] 2h' + snr + '\n      ' + (names ? 'Downtown > Ridge Top' : '1A2B 5438');
+      if (hrd) out += '\n      heard 2x: ' + r1 + ' 6.5, ' + r2 + ' -2';
+    }
+    $('preview').textContent = out;
   }
   updatePreview();
 
@@ -383,6 +399,7 @@
       out.push('bot trigger ' + tr);
     } else out.push('bot trigger off');
     out.push('bot snr ' + ($('snrOn').checked ? 'on' : 'off'));
+    out.push('bot layout ' + $('layout').value);
     out.push('bot heard ' + ($('heardOn').checked ? 'on' : 'off'));
     out.push('bot names ' + ($('namesOn').checked ? 'on' : 'off'));
     out.push('bot yield ' + ($('yieldOn').checked ? 'on' : 'off'));

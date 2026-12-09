@@ -33,6 +33,7 @@ struct BotTest : public ::testing::Test {
 
   int sends = 0;
   std::string sent_text;
+  std::vector<std::pair<std::string, uint32_t>> all_sent;   // text, delay
   std::vector<uint8_t> sent_secret;
   uint8_t sent_hash = 0, sent_profile = 0;
   uint32_t sent_delay = 0;
@@ -49,6 +50,7 @@ struct BotTest : public ::testing::Test {
     self->sent_profile = profile;
     self->sent_delay = delay;
     self->sent_text.assign(text, len);
+    self->all_sent.push_back({ self->sent_text, delay });
     return true;
   }
 
@@ -68,6 +70,7 @@ struct BotTest : public ::testing::Test {
     bot.setOption(BOT_OPT_SNR, false);
     bot.setOption(BOT_OPT_HEARD, false);
     bot.setOption(BOT_OPT_NAMES, false);
+    bot.setOption(BOT_OPT_SPLIT, false);
     bot.setCooldown(0);
   }
 
@@ -487,12 +490,12 @@ TEST_F(BotTest, CorruptRecordsFallBackToDefaults) {
 // ---------------------------------------------------------------- CLI
 
 TEST_F(BotTest, CliStatusOnOffNameAndChan) {
-  EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none), trigger (none), snr on, heard on, names on, yield on, cooldown 30s");
+  EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none), trigger (none), layout split, snr on, heard on, names on, yield on, cooldown 30s");
   EXPECT_EQ(cli("bot on"), "OK - bot on");
   EXPECT_EQ(cli("bot name TestBot"), "OK - name set");
   EXPECT_EQ(cli("bot chan #bottest"), "OK - chan h=" + expectedChanHash());
   EXPECT_EQ(cli("bot"), "bot: on, name TestBot, chan h=" + expectedChanHash() +
-                        ", trigger (none), snr on, heard on, names on, yield on, cooldown 30s");
+                        ", trigger (none), layout split, snr on, heard on, names on, yield on, cooldown 30s");
   EXPECT_EQ(cli("bot name"), "OK - name set");
   EXPECT_EQ(cli("bot chan off"), "OK - chan cleared");
   EXPECT_EQ(cli("bot off"), "OK - bot off");
@@ -518,9 +521,9 @@ TEST_F(BotTest, CliRejectsBothChanFormsAndBadValues) {
   EXPECT_EQ(cli("bot chan #"), "Err - chan name must be 1..15 chars");
   EXPECT_EQ(cli("bot chan 0123"), "Err - psk must be 32 or 64 hex digits");
   EXPECT_EQ(cli("bot name thisnameiswaytoolongtofit"), "Err - name must be 1..16 chars");
-  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|snr|heard|names|yield|cooldown|stats");
-  EXPECT_EQ(cli("bot nonsense"), "Err - usage: on|off|name|chan|trigger|snr|heard|names|yield|cooldown|stats");
-  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|snr|heard|names|yield|cooldown|stats");
+  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|cooldown|stats");
+  EXPECT_EQ(cli("bot nonsense"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|cooldown|stats");
+  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|cooldown|stats");
   EXPECT_EQ(cli("bot on junk"), "Err - usage: bot on|off");
 }
 
@@ -555,6 +558,8 @@ TEST_F(BotTest, LongPskWorksAndOffKeepsTheChannel) {
   EXPECT_EQ(bot.getPskLen(), 32);
   bot.setEnabled(true);
   bot.setCooldown(0);   // this test re-sends as the same sender
+  bot.setOption(BOT_OPT_SPLIT, false);
+  bot.setOption(BOT_OPT_HEARD, false);
   feed("Alice", "test");
   ASSERT_EQ(sends, 1);
   uint8_t expected_hash;
@@ -1069,4 +1074,73 @@ TEST_F(BotTest, ShortenName) {
   EXPECT_STREQ(out, "a b c d");
   RepeaterNames::shorten("\xF0\x9F\x93\xA1", out);
   EXPECT_STREQ(out, "");
+}
+
+// ---------------------------------------------------------------- split layout
+
+TEST_F(BotTest, SplitLayoutSummaryThenOneHopPerLine) {
+  arm();
+  bot.setOption(BOT_OPT_SPLIT, true);
+  bot.setOption(BOT_OPT_SNR, true);
+  bot.setOption(BOT_OPT_NAMES, true);
+  bot.setOption(BOT_OPT_HEARD, true);
+  bot.onRepeaterAdvert(key3(0x54, 0x38, 0x01).data(), "Ridge Top");
+  bot.onRepeaterAdvert(key3(0x1A, 0x2B, 0x02).data(), "Downtown");
+  snr_q = 26;
+  feedRaw("Alice", "test", 2, { 0x1A, 0x2B, 0x54, 0x38, 0x99, 0x99 });
+  rawCopy(bot, "Alice", "test", { 0xA8, 0xB4 }, -8);
+  deliver();
+  ASSERT_EQ(all_sent.size(), 2u);
+  EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 3 hops | snr 6.5 | heard 2x");
+  EXPECT_EQ(all_sent[0].second, 0u);
+  EXPECT_EQ(all_sent[1].first, "1A2B: Downtown\n5438: Ridge Top\n9999\nheard: 9999 6.5, A8B4 -2");
+  EXPECT_EQ(all_sent[1].second, (uint32_t)BOT_SECOND_MSG_DELAY_MS);
+}
+
+TEST_F(BotTest, SplitLayoutDirectAndPingSendOneMessage) {
+  arm();
+  bot.setOption(BOT_OPT_SPLIT, true);
+  bot.setOption(BOT_OPT_SNR, true);
+  snr_q = 40;
+  feed("Alice", "test");
+  ASSERT_EQ(all_sent.size(), 1u);
+  EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | direct | snr 10");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "ping", 2, { 0x54, 0x38 });
+  ASSERT_EQ(all_sent.size(), 2u);
+  EXPECT_EQ(all_sent[1].first, "NodeName: @[Alice] | snr 10");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "help");
+  EXPECT_EQ(sent_text, "Commands: ping, test");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test", 1, { 0x54 });
+  EXPECT_EQ(all_sent[all_sent.size() - 2].first, "NodeName: @[Alice] | 1 hop | snr 10");
+  EXPECT_EQ(all_sent.back().first, "54");
+}
+
+TEST_F(BotTest, SplitLayoutLongPathIsCutWithEllipsis) {
+  arm();
+  bot.setOption(BOT_OPT_SPLIT, true);
+  bot.setOption(BOT_OPT_NAMES, true);
+  std::vector<uint8_t> longpath;
+  for (int i = 0; i < 64; i++) longpath.push_back((uint8_t)i);
+  for (int i = 0; i < 64; i += 2) {
+    char nm[12];
+    snprintf(nm, sizeof(nm), "Name%02d", i);
+    bot.onRepeaterAdvert(key3((uint8_t)i, (uint8_t)(i + 1), 0x00).data(), nm);
+  }
+  feed("Alice", "test", 2, longpath);
+  ASSERT_EQ(all_sent.size(), 2u);
+  EXPECT_EQ(all_sent[1].first.substr(0, 25), "0001: Name00\n0203: Name02");
+  EXPECT_LE(all_sent[1].first.size(), (size_t)BOT_TEXT_MAX);
+  EXPECT_EQ(all_sent[1].first.substr(all_sent[1].first.size() - 4), "\n...");
+  EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 32 hops");
+}
+
+TEST_F(BotTest, LayoutCli) {
+  EXPECT_EQ(cli("bot layout compact"), "OK - layout compact");
+  EXPECT_FALSE(bot.hasOption(BOT_OPT_SPLIT));
+  EXPECT_EQ(cli("bot layout split"), "OK - layout split");
+  EXPECT_TRUE(bot.hasOption(BOT_OPT_SPLIT));
+  EXPECT_EQ(cli("bot layout fancy"), "Err - usage: bot layout split|compact");
 }

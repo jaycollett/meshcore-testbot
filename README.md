@@ -27,14 +27,16 @@ A **test bot** answers every time. Its reply tells you:
 | You learn | From |
 |---|---|
 | ✅ Your message got out and reached the bot | that you got a reply at all |
-| 🔁 How many repeaters it went through | `2h` = two hops |
-| 🗺️ Which repeaters carried it, **by name** | `Downtown > Ridge Top` |
+| 🔁 How many repeaters it went through | `2 hops` |
 | 📶 How strong the last hop was | `snr 6.5` (dB) |
-| 🕸️ **Every route** your test took, not just the first | `heard 2x: Ridge Top 6.5, Hospital -2` |
+| 🗺️ Which repeaters carried it, **one per line, by name** | `1A2B: Downtown` / `5438: Ridge Top` |
+| 🕸️ **Every route** your test took, not just the first | `heard: Ridge Top 6.5, Hospital -2` |
+
+The reply comes as **two messages**: a one-line summary you can read at a glance, then the hop list. Prefer a single message? `bot layout compact`.
 
 Most MeshCore bots today are Python programs on a Raspberry Pi, with a radio attached and the whole thing kept running. This one **runs on the radio itself**. Flash a cheap board, give it power and an antenna, and leave it there.
 
-It also shows things other bots can't. A test usually reaches the bot by several routes at once. The mesh normally throws the extra copies away, but this bot **counts them first** and reports each route. You see how much redundancy you really have, not just one lucky path. And because it learns repeater names from their announcements, the path reads like `Downtown > Ridge Top` instead of `1A2B 5438`.
+It also shows things other bots can't. A test usually reaches the bot by several routes at once. The mesh normally throws the extra copies away, but this bot **counts them first** and reports each route. You see how much redundancy you really have, not just one lucky path. And because it learns repeater names from their announcements, the hop list reads `1A2B: Downtown` instead of a bare `1A2B`.
 
 ## How it works
 
@@ -47,7 +49,8 @@ sequenceDiagram
     R->>Bot: relayed (path + hop count recorded)
     R-->>Bot: more copies via other routes (counted, not discarded)
     Note over Bot: waits 1–3 s at random<br/>(drops its reply if another bot answers first)
-    Bot->>R: "@[You] 2h snr 6.5 / Downtown > Ridge Top / heard 2x ..."
+    Bot->>R: "@[You] | 2 hops | snr 6.5 | heard 2x"
+    Bot->>R: "1A2B: Downtown / 5438: Ridge Top / heard: ..."
     R->>You: reply arrives
 ```
 
@@ -84,8 +87,8 @@ See [TESTBOT.md](./TESTBOT.md) for every option.
 
 | Message (whole message, any case) | Reply |
 |---|---|
-| `test` · `path` · `t` · `p` · `m` · `mt` · *your trigger word* | `@[You] 2h snr 6.5` + the path + every route heard |
-| `ping` | `@[You] snr 6.5` + every route heard |
+| `test` · `path` · `t` · `p` · `m` · `mt` · *your trigger word* | `@[You] \| 2 hops \| snr 6.5 \| heard 2x`, then the hop list |
+| `ping` | `@[You] \| snr 6.5` |
 | `help` | `Commands: ping, test` |
 | anything else, including `testing 123` | *(nothing)* |
 
@@ -108,6 +111,7 @@ A bot on a shared channel spends everyone's airtime, so this one is careful:
 | Test channel | none | `bot chan #name` or `bot chan <hex key>` |
 | Extra trigger word | none | `bot trigger <word>` |
 | Reply name | node name | `bot name <name>` |
+| Reply layout | two messages | `bot layout split\|compact` |
 | Signal (SNR) in replies | on | `bot snr on\|off` |
 | List every route ("heard via") | on | `bot heard on\|off` |
 | Repeater names instead of hex | on | `bot names on\|off` |

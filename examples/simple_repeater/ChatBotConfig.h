@@ -39,7 +39,14 @@
 #define BOT_OPT_YIELD         0x02 // drop a queued reply if another bot answers first
 #define BOT_OPT_HEARD         0x04 // list every copy of the request heard (last hop + SNR)
 #define BOT_OPT_NAMES         0x08 // show repeater names (learned from adverts) instead of hex
-#define BOT_OPT_ALL           (BOT_OPT_SNR | BOT_OPT_YIELD | BOT_OPT_HEARD | BOT_OPT_NAMES)
+#define BOT_OPT_SPLIT         0x10 // two messages: a one-line summary, then one hop per line
+#define BOT_OPT_ALL           (BOT_OPT_SNR | BOT_OPT_YIELD | BOT_OPT_HEARD | BOT_OPT_NAMES | BOT_OPT_SPLIT)
+
+// Split layout: the hop list follows the summary after this delay, so the
+// two packets do not collide on air.
+#ifndef BOT_SECOND_MSG_DELAY_MS
+#define BOT_SECOND_MSG_DELAY_MS 2500
+#endif
 #define BOT_DEFAULT_OPTS      BOT_OPT_ALL
 
 // "Heard via": copies of channel packets remembered for the reply.

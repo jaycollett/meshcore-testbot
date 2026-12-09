@@ -70,6 +70,7 @@ place, keeping these defaults):
 |---|---|---|
 | `bot snr on\|off` | on | Appends the received packet's SNR to `test` and `ping` replies, e.g. `TestBot: @[Alice] 3h snr 6.5`. This is the **last hop only**: the SNR of the repeater (or, on a `0h` request, the sender) this node heard directly. |
 | `bot yield on\|off` | on | The reply waits inside the bot for its 1-3 s jitter instead of going straight into the outbound queue. If another bot's reply that mentions the same sender (`@[Alice`) is heard on the channel first, ours is dropped. Two bots on one channel then cost one reply, not two. |
+| `bot layout split\|compact` | split | **split**: a one-line summary (`TestBot: @[Alice] \| 3 hops \| snr 6.5 \| heard 2x`), then, about 2.5 s later, a second message with one hop per line (`1A2B: Downtown`, `5438: Ridge Top`, unknown hops as bare hex) and a `heard:` line. The second message is skipped when there is nothing to list (direct, or ping heard once). A long list ends with `...`. **compact**: the single message described above. `help` is always one message. |
 | `bot heard on\|off` | on | "Heard via": every copy of the request that reached this node (the mesh normally drops duplicates; the bot counts them first) is listed by last hop with its best SNR, strongest first: `heard 3x: 5438 6.5, A8B4 -2, direct 9`. Only added when more than one copy arrived; at most 6 hops listed. |
 | `bot names on\|off` | on | Path hops and heard-via hops are shown by repeater name (learned from signature-verified repeater/room adverts, shortened to 12 chars, saved in `/bot_names`, 64 kept) instead of hex, joined by ` > `. A hop stays hex when unknown or when two known repeaters share that prefix. |
 | `bot trigger <word>` | none | One extra trigger word (1-15 chars, no spaces, case-insensitive) answered exactly like `test`. The built-in triggers keep working. `bot trigger` or `bot trigger off` clears it. |
@@ -85,7 +86,7 @@ bot stats: yielded 2, cooled 5, repeater names 23
 The status line:
 
 ```
-bot: on, name TestBot, chan h=1A, trigger (none), snr on, heard on, names on, yield on, cooldown 30s
+bot: on, name TestBot, chan h=1A, trigger (none), layout split, snr on, heard on, names on, yield on, cooldown 30s
 ```
 
 ## Setup
@@ -125,6 +126,7 @@ bot chan <psk-hex>             set the key from 32 or 64 hex digits
 bot chan off                   clear the channel (receipt disabled)
 bot trigger <word> | bot trigger   extra trigger word, answered like test (bare = clear)
 bot snr on | off               last-hop SNR in test/ping replies
+bot layout split | compact     summary + hop list, or one message
 bot heard on | off             list every route a request arrived by
 bot names on | off             repeater names instead of hex in paths
 bot stats                      yield/cooldown counters, known names
@@ -142,7 +144,7 @@ bot: off, name (node), chan (none)
 Errors:
 
 ```
-Err - usage: on|off|name|chan|trigger|snr|heard|names|yield|cooldown|stats
+Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|cooldown|stats
 Err - name must be 1..16 chars
 Err - usage: chan #<name>|<psk-hex> | chan off
 Err - chan name must be 1..15 chars

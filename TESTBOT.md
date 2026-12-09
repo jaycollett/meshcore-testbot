@@ -2,12 +2,16 @@
 
 A channel "test bot" that runs **on the LoRa board itself**: no Raspberry Pi,
 no companion app, no internet. Someone sends `test` on your test channel and
-the node answers with who it heard, how many hops the message took, the path,
-and the last-hop SNR:
+the node answers with a quick summary, then the hops one per line:
 
 ```
-TestBot: @[Alice] 3h snr 6.5
-1A2B 5438 A8B4
+TestBot: @[Alice] | 3 hops | snr 6.5 | heard 2x
+```
+```
+1A2B: Downtown
+5438: Ridge Top
+A8B4
+heard: Ridge Top 6.5, Hospital -2
 ```
 
 This is stock [MeshCore](https://github.com/meshcore-dev/MeshCore) repeater
@@ -16,6 +20,8 @@ in the [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore) fork (see
 [BOT.md](./BOT.md)); this tree carries it onto upstream MeshCore and improves
 it for shared community channels:
 
+1. **Two-message replies** (`bot layout split|compact`, default split): a
+   quick summary, then one hop per line with repeater names.
 1. **Last-hop SNR in replies** (`bot snr on|off`, default on).
 1. **"Heard via" route report** (`bot heard on|off`, default on): every copy
    of the test that reached the bot, by last hop and signal.

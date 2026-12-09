@@ -52,7 +52,20 @@ private:
     uint32_t prev_reply_ms;           // gate state to restore if the send fails
     bool prev_has_replied;
     uint8_t pkt_hash[MAX_HASH_SIZE];  // identifies every copy of the request
+    // split layout needs the raw facts, composed at send time
+    uint8_t kind;                     // BotReply
+    char head[BOT_NAME_MAX * 2 + 8];  // "<name>: @[<sender>]"
+    int8_t snr_q;
+    uint8_t hash_size;
+    uint8_t path_bytes;
+    uint8_t path[MAX_PATH_SIZE];
   } pending;
+
+  struct HeardEntry { uint8_t hop[3]; uint8_t hop_len; int8_t snr_q; };
+  // Copies of the pending request, one entry per distinct last hop, strongest
+  // first. Returns the number of copies heard (0 when heard-via is off).
+  int collectHeard(HeardEntry list[BOT_HEARD_RING], int* n_out) const;
+  void sendSplit();
 
   // Every reception on the bot channel, duplicates included (they are seen
   // here before the mesh drops them), so a reply can list each route.

@@ -6,6 +6,8 @@
 #include <ctype.h>
 #include <helpers/TxtDataHelpers.h>   // TXT_TYPE_PLAIN
 
+enum BotReply { BOT_NONE, BOT_PING, BOT_HELP, BOT_PATH };
+
 // ---------------------------------------------------------------- state
 
 ChatBot::ChatBot() : ctx(NULL), send(NULL), jitter(NULL) {
@@ -86,29 +88,37 @@ static void fmtSnr(char* out, size_t sz, int q) {
   else snprintf(out, sz, "%s%u.%02u", sign, whole, frac);
 }
 
+int ChatBot::collectHeard(HeardEntry list[BOT_HEARD_RING], int* n_out) const {
+  int n = 0, copies = 0;
+  if (opts & BOT_OPT_HEARD) {
+    for (const Heard& h : heard) {
+      if (!h.used || memcmp(h.hash, pending.pkt_hash, MAX_HASH_SIZE) != 0) continue;
+      copies++;
+      int j = 0;
+      for (; j < n; j++) {
+        if (list[j].hop_len == h.hop_len && memcmp(list[j].hop, h.hop, h.hop_len) == 0) break;
+      }
+      if (j == n) { memcpy(list[n].hop, h.hop, 3); list[n].hop_len = h.hop_len; list[n].snr_q = h.snr_q; n++; }
+      else if (h.snr_q > list[j].snr_q) list[j].snr_q = h.snr_q;
+    }
+    for (int a = 1; a < n; a++) {               // insertion sort, strongest first
+      HeardEntry e = list[a]; int b = a - 1;
+      while (b >= 0 && list[b].snr_q < e.snr_q) { list[b + 1] = list[b]; b--; }
+      list[b + 1] = e;
+    }
+  }
+  *n_out = n;
+  return copies;
+}
+
 // "\nheard 3x: 5438 6.5, A8B4 -2, direct 9" -- one entry per distinct last
 // hop (best SNR kept), strongest first. Nothing when only one copy arrived:
 // the first line already says everything.
 void ChatBot::appendHeard(char* out, size_t out_sz) const {
-  struct Entry { uint8_t hop[3]; uint8_t hop_len; int8_t snr_q; };
-  Entry list[BOT_HEARD_RING];
-  int n = 0, copies = 0;
-  for (const Heard& h : heard) {
-    if (!h.used || memcmp(h.hash, pending.pkt_hash, MAX_HASH_SIZE) != 0) continue;
-    copies++;
-    int j = 0;
-    for (; j < n; j++) {
-      if (list[j].hop_len == h.hop_len && memcmp(list[j].hop, h.hop, h.hop_len) == 0) break;
-    }
-    if (j == n) { memcpy(list[n].hop, h.hop, 3); list[n].hop_len = h.hop_len; list[n].snr_q = h.snr_q; n++; }
-    else if (h.snr_q > list[j].snr_q) list[j].snr_q = h.snr_q;
-  }
+  HeardEntry list[BOT_HEARD_RING];
+  int n = 0;
+  int copies = collectHeard(list, &n);
   if (copies < 2) return;
-  for (int a = 1; a < n; a++) {               // insertion sort, strongest first
-    Entry e = list[a]; int b = a - 1;
-    while (b >= 0 && list[b].snr_q < e.snr_q) { list[b + 1] = list[b]; b--; }
-    list[b + 1] = e;
-  }
   size_t len = strlen(out);
   CliBuf buf(out + len, out_sz - len);
   buf.add("\nheard %dx:", copies);
@@ -122,11 +132,90 @@ void ChatBot::appendHeard(char* out, size_t out_sz) const {
   if (n > BOT_HEARD_MAX_LIST) buf.addStr(", ...");
 }
 
+// Append one line if it fits whole; otherwise mark the cut once with "...".
+static bool addLine(char* out, size_t out_sz, const char* line, bool* cut) {
+  if (*cut) return false;
+  size_t len = strlen(out), add = strlen(line) + (len ? 1 : 0);
+  if (len + add + 1 <= out_sz) {
+    if (len) out[len++] = '\n';
+    strcpy(out + len, line);
+    return true;
+  }
+  *cut = true;
+  if (len + 4 + 1 <= out_sz) strcpy(out + len, "\n...");
+  return false;
+}
+
+// Split layout:
+//   1) "TestBot: @[Alice] | 3 hops | snr 6.5 | heard 2x"
+//   2) "1A2B: Downtown\n5438: Ridge Top\n9999\nheard: Ridge Top 6.5, A8B4 -2"
+// The second message is sent only when it has something to say.
+void ChatBot::sendSplit() {
+  HeardEntry list[BOT_HEARD_RING];
+  int n = 0;
+  const int copies = collectHeard(list, &n);
+  const uint8_t hops = pending.hash_size ? pending.path_bytes / pending.hash_size : 0;
+
+  char first[BOT_TEXT_MAX + 1];
+  CliBuf buf(first, sizeof(first));
+  buf.addStr(pending.head);
+  if (pending.kind == BOT_PATH) {
+    if (hops == 0) buf.addStr(" | direct");
+    else buf.add(" | %u hop%s", (unsigned)hops, hops == 1 ? "" : "s");
+  }
+  if (opts & BOT_OPT_SNR) {
+    char snr[12];
+    fmtSnr(snr, sizeof(snr), pending.snr_q);
+    buf.add(" | snr %s", snr);
+  }
+  if (copies >= 2) buf.add(" | heard %dx", copies);
+  if (!send(ctx, psk, chan_hash, pending.profile, 0, first, strlen(first))) {
+    last_reply_ms = pending.prev_reply_ms;    // a failed send leaves no rate state behind
+    has_replied = pending.prev_has_replied;
+    return;
+  }
+
+  char second[BOT_TEXT_MAX + 1];
+  second[0] = 0;
+  bool cut = false;
+  static const char hex[] = "0123456789ABCDEF";
+  if (pending.kind == BOT_PATH) {
+    for (uint8_t i = 0; i + pending.hash_size <= pending.path_bytes && pending.hash_size; i += pending.hash_size) {
+      char line[RNAMES_NAME_MAX + 12];
+      size_t k = 0;
+      for (uint8_t b = 0; b < pending.hash_size && b < 3; b++) {
+        line[k++] = hex[pending.path[i + b] >> 4];
+        line[k++] = hex[pending.path[i + b] & 0x0F];
+      }
+      line[k] = 0;
+      const char* nm = (opts & BOT_OPT_NAMES) ? names.lookup(&pending.path[i], pending.hash_size) : NULL;
+      if (nm) snprintf(line + k, sizeof(line) - k, ": %s", nm);
+      if (!addLine(second, sizeof(second), line, &cut)) break;
+    }
+  }
+  if (copies >= 2 && !cut) {
+    char line[BOT_TEXT_MAX + 1];
+    CliBuf hb(line, sizeof(line));
+    hb.addStr("heard:");
+    for (int i = 0; i < n && i < BOT_HEARD_MAX_LIST; i++) {
+      char hop[RNAMES_NAME_MAX + 8];
+      hopLabel(list[i].hop, list[i].hop_len, hop, sizeof(hop));
+      char snr[12];
+      fmtSnr(snr, sizeof(snr), list[i].snr_q);
+      hb.add("%s %s %s", i ? "," : "", hop, snr);
+    }
+    if (n > BOT_HEARD_MAX_LIST) hb.addStr(", ...");
+    addLine(second, sizeof(second), line, &cut);
+  }
+  if (second[0]) send(ctx, psk, chan_hash, pending.profile, BOT_SECOND_MSG_DELAY_MS, second, strlen(second));
+}
+
 void ChatBot::tick() {
   if (!pending.active) return;
   if ((int32_t)(millis() - pending.due_ms) < 0) return;
   pending.active = false;
   if (!enabled || psk_len == 0 || send == NULL) return;
+  if ((opts & BOT_OPT_SPLIT) && pending.kind != BOT_HELP) { sendSplit(); return; }
   if (opts & BOT_OPT_HEARD) {
     appendHeard(pending.text, sizeof(pending.text));
     pending.len = (uint16_t)strlen(pending.text);
@@ -255,7 +344,6 @@ int ChatBot::appendChannelByHash(const uint8_t* hash, mesh::GroupChannel dest[],
 
 // ---------------------------------------------------------------- matching
 
-enum BotReply { BOT_NONE, BOT_PING, BOT_HELP, BOT_PATH };
 
 // Every alias must be the whole (trimmed) message. A substring match would
 // answer other bots' traffic when a name like W0RMT happens to contain "mt".
@@ -414,6 +502,15 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
     snprintf(pending.mention, sizeof(pending.mention), "@[%.*s", BOT_NAME_MAX, sender);
   }
   pkt->calculatePacketHash(pending.pkt_hash);
+  pending.kind = (uint8_t)kind;
+  {
+    const char* nm = name[0] ? name : (node_name && node_name[0] ? node_name : "bot");
+    snprintf(pending.head, sizeof(pending.head), "%s: @[%s]", nm, from);
+  }
+  pending.snr_q = pkt->_snr;
+  pending.hash_size = pkt->getPathHashSize();
+  pending.path_bytes = pkt->getPathByteLen() > MAX_PATH_SIZE ? MAX_PATH_SIZE : pkt->getPathByteLen();
+  memcpy(pending.path, pkt->path, pending.path_bytes);
   pending.prev_reply_ms = last_reply_ms;
   pending.prev_has_replied = has_replied;
   last_reply_ms = now;
@@ -545,9 +642,10 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     if (bot.getPskLen()) snprintf(chan, sizeof(chan), "h=%02X", bot.getChanHash());
     else strcpy(chan, "(none)");
     snprintf(reply, CLI_REPLY_MAX,
-             "bot: %s, name %s, chan %s, trigger %s, snr %s, heard %s, names %s, yield %s, cooldown %us",
+             "bot: %s, name %s, chan %s, trigger %s, layout %s, snr %s, heard %s, names %s, yield %s, cooldown %us",
              bot.isEnabled() ? "on" : "off", nm, chan,
              bot.getTrigger()[0] ? bot.getTrigger() : "(none)",
+             bot.hasOption(BOT_OPT_SPLIT) ? "split" : "compact",
              bot.hasOption(BOT_OPT_SNR) ? "on" : "off", bot.hasOption(BOT_OPT_HEARD) ? "on" : "off",
              bot.hasOption(BOT_OPT_NAMES) ? "on" : "off", bot.hasOption(BOT_OPT_YIELD) ? "on" : "off",
              (unsigned)bot.getCooldown());
@@ -594,6 +692,13 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
       }
       snprintf(reply, CLI_REPLY_MAX, "OK - chan h=%02X", bot.getChanHash());
     }
+  } else if (strcmp(verb, "layout") == 0) {
+    char* arg = nextToken(&p);
+    const char* usage = "Err - usage: bot layout split|compact";
+    if (!cliNoExtra(p, reply, usage)) return;
+    if (arg == NULL || (strcmp(arg, "split") != 0 && strcmp(arg, "compact") != 0)) { strcpy(reply, usage); return; }
+    bot.setOption(BOT_OPT_SPLIT, arg[0] == 's');
+    snprintf(reply, CLI_REPLY_MAX, "OK - layout %s", arg);
   } else if (strcmp(verb, "stats") == 0) {
     if (!cliNoExtra(p, reply, "Err - usage: bot stats")) return;
     snprintf(reply, CLI_REPLY_MAX, "bot stats: yielded %lu, cooled %lu, repeater names %d",
@@ -640,6 +745,6 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     bot.setCooldown((uint16_t)v);
     snprintf(reply, CLI_REPLY_MAX, "OK - cooldown %us", v);
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|snr|heard|names|yield|cooldown|stats");
+    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|cooldown|stats");
   }
 }
