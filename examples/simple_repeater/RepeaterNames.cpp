@@ -44,7 +44,10 @@ void RepeaterNames::learn(const uint8_t* pub_key, const char* name, int32_t lat,
       save_flag.markDirty();
     }
     // an advert without a location does not erase one we already know
-    if ((lat || lon) && (slots[slot].lat != lat || slots[slot].lon != lon)) {
+    // ...and a GPS repeater's jitter (under about 100 m) is not worth a flash write
+    const int32_t dlat = lat - slots[slot].lat, dlon = lon - slots[slot].lon;
+    const bool moved = dlat > 1000 || dlat < -1000 || dlon > 1000 || dlon < -1000;
+    if ((lat || lon) && moved) {
       slots[slot].lat = lat;
       slots[slot].lon = lon;
       save_flag.markDirty();

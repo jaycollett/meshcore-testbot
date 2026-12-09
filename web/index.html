@@ -146,6 +146,17 @@
       <label for="cooldown">Per-person cooldown (seconds)</label>
       <input id="cooldown" type="number" min="0" max="3600" value="30">
       <p class="hint">One reply per person in this window. 0 turns it off. The bot never replies more than once every 5 seconds, whatever this is set to.</p>
+      <div class="row">
+        <div>
+          <label for="budget">Airtime budget (tests per 10 minutes)</label>
+          <input id="budget" type="number" min="0" max="60" value="20">
+        </div>
+        <div>
+          <label for="maxhops">Farthest test answered (hops)</label>
+          <input id="maxhops" type="number" min="0" max="64" value="0">
+        </div>
+      </div>
+      <p class="hint">The budget is a hard cap on how many tests the bot answers in any 10 minutes, whoever sends them. Tests from more hops away than the limit are ignored. 0 means no limit for either.</p>
       <label for="units">Distance units</label>
       <select id="units">
         <option value="mi">Miles</option>
@@ -162,9 +173,13 @@
     <p>Reply preview:</p>
     <div class="preview" id="preview"></div>
 
+    <p class="hint">"Download settings" saves this form to a file so you can set up another node the same way, or put things back after an erase. "Load settings file" fills the form from it; nothing changes on the node until you press Save. The file never contains the admin password or a private channel key.</p>
     <div class="actions">
       <button id="save" disabled>Save to node</button>
       <button id="refresh" class="secondary" disabled>Reload from node</button>
+      <button id="backup" class="secondary">Download settings</button>
+      <button id="restore" class="secondary">Load settings file</button>
+      <input id="restoreFile" type="file" accept="application/json,.json" class="hidden">
       <span id="saveStatus" class="status"></span>
     </div>
   </section>
@@ -306,6 +321,8 @@
     $('distOn').checked = o.dist !== 'off';
     $('screenOn').checked = o.screen !== 'off';
     $('units').value = o.units === 'km' ? 'km' : 'mi';
+    current.hasBudget = o.budget !== undefined;
+    if (current.hasBudget) { $('budget').value = parseInt(o.budget, 10); $('maxhops').value = parseInt(o.maxhops || '0', 10); }
 
     $('nodeName').value = current.name || '';
     $('curRadio').textContent = current.radio || 'unknown';
@@ -449,6 +466,13 @@
       out.push('bot screen ' + ($('screenOn').checked ? 'on' : 'off'));
       out.push('bot units ' + $('units').value);
     }
+    if (current.hasBudget) {
+      const bg = parseInt($('budget').value, 10), mh = parseInt($('maxhops').value, 10);
+      if (!(bg >= 0 && bg <= 60)) return fail('Airtime budget must be 0 to 60.');
+      if (!(mh >= 0 && mh <= 64)) return fail('Farthest test must be 0 to 64 hops.');
+      out.push('bot budget ' + bg);
+      out.push('bot maxhops ' + mh);
+    }
     const la = $('lat').value.trim(), lo = $('lon').value.trim();
     if (la || lo) {
       const fla = Number(la), flo = Number(lo);
@@ -465,6 +489,49 @@
     out.push('bot ' + ($('botOn').checked ? 'on' : 'off'));
     return { out, reboot };
   }
+
+  // ---------- backup / restore (the form only; never the password or a private key)
+  const BACKUP_TEXT = ['nodeName', 'txPower', 'preset', 'radioCustom', 'trigger', 'botName', 'layout', 'cooldown', 'budget', 'maxhops', 'units', 'lat', 'lon'];
+  const BACKUP_CHECK = ['botOn', 'snrOn', 'heardOn', 'namesOn', 'distOn', 'screenOn', 'yieldOn', 'timeOn', 'repeatOn'];
+  $('backup').addEventListener('click', () => {
+    const data = { format: 'meshcore-testbot-settings', version: 1, fields: {}, checks: {} };
+    for (const id of BACKUP_TEXT) data.fields[id] = $(id).value;
+    for (const id of BACKUP_CHECK) data.checks[id] = $(id).checked;
+    if ($('preset').value === '' && current.radio) { data.fields.preset = 'custom'; data.fields.radioCustom = current.radio; }
+    if ($('chanKind').value === 'hash' && $('chanName').value.trim()) data.fields.chanName = $('chanName').value.trim();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    a.download = 'testbot-settings.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+    $('saveStatus').className = 'status';
+    $('saveStatus').textContent = data.fields.chanName ? 'Settings downloaded.' : 'Settings downloaded. The channel is not in the file: type it again when you restore.';
+  });
+  $('restore').addEventListener('click', () => $('restoreFile').click());
+  $('restoreFile').addEventListener('change', async () => {
+    const file = $('restoreFile').files[0];
+    $('restoreFile').value = '';
+    if (!file) return;
+    let data;
+    try { data = JSON.parse(await file.text()); } catch (e) { data = null; }
+    if (!data || data.format !== 'meshcore-testbot-settings' || typeof data.fields !== 'object' || typeof data.checks !== 'object') {
+      return fail('That is not a test bot settings file.');
+    }
+    for (const id of BACKUP_TEXT) {
+      if (typeof data.fields[id] !== 'string') continue;
+      if ($(id).tagName === 'SELECT' && ![...$(id).options].some((o) => o.value === data.fields[id])) continue;
+      $(id).value = data.fields[id].slice(0, 64);
+    }
+    for (const id of BACKUP_CHECK) if (typeof data.checks[id] === 'boolean') $(id).checked = data.checks[id];
+    if (typeof data.fields.chanName === 'string' && /^#[^\s,="]{1,14}$/.test(data.fields.chanName)) {
+      $('chanKind').value = 'hash';
+      $('chanName').value = data.fields.chanName;
+    }
+    $('customRadio').classList.toggle('hidden', $('preset').value !== 'custom');
+    updatePreview(); updateKey();
+    $('saveStatus').className = 'status';
+    $('saveStatus').textContent = 'Settings loaded into the form. Connect and press "Save to node" to apply them.';
+  });
 
   $('save').addEventListener('click', async () => {
     const plan = buildCommands();

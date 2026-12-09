@@ -99,7 +99,7 @@ long UITask::renderCurrScreen() {
     _display->print(_node_prefs->node_name);
 
     char extra[4][24];
-    int n_extra = _extra_lines ? _extra_lines(_extra_ctx, extra, 4) : 0;
+    int n_extra = _extra_lines ? _extra_lines(_extra_ctx, extra, 4, _page) : 0;
     if (n_extra > 0) {
       for (int i = 0; i < n_extra; i++) {
         _display->setCursor(0, 14 + i * 12);
@@ -123,7 +123,7 @@ long UITask::renderCurrScreen() {
 
 void UITask::wake() {
   if (_powering_off_at > 0) return;
-  if (!_display->isOn()) _display->turnOn();
+  if (!_display->isOn()) { _display->turnOn(); _page = 0; }
   _auto_off = millis() + AUTO_OFF_MILLIS;
   _next_refresh = 0;   // redraw now
 }
@@ -133,9 +133,11 @@ void UITask::loop() {
   int ev = user_btn.check();
   if (ev == BUTTON_EVENT_CLICK) {
     if (_display->isOn()) {
-      // TODO: any action ?
+      _page++;              // next page of the extra lines, if any
+      _next_refresh = 0;
     } else {
       _display->turnOn();
+      _page = 0;
     }
     _auto_off = millis() + AUTO_OFF_MILLIS;   // extend auto-off timer
   } else if (ev == BUTTON_EVENT_LONG_PRESS) {

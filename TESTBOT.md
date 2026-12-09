@@ -36,6 +36,9 @@ it for shared community channels:
    length in the summary when node locations are known from adverts.
 1. **Test counter on the display** (`bot screen on|off`, default on): tests
    answered and the last three, with no airtime cost.
+1. **Airtime budget and hop limit** (`bot budget <n>`, default 20 per 10
+   minutes; `bot maxhops <n>`): a hard cap that name changes cannot dodge.
+1. **Test log** (`bot log`): the last 20 answered tests, in the admin console.
 4. **Custom trigger word** (`bot trigger <word>`), answered like `test`.
 5. **Repeat is off by default** on a fresh install, so the node is a bot only.
    `set repeat on` makes it a repeater too.

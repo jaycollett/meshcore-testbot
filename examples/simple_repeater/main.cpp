@@ -18,9 +18,9 @@ void halt() {
 }
 
 #ifdef DISPLAY_CLASS
-static int botScreenLines(void* ctx, char lines[][24], int max) {
+static int botScreenLines(void* ctx, char lines[][24], int max, int page) {
   (void)ctx;
-  return the_mesh.getBot().screenLines(lines, max);
+  return the_mesh.getBot().screenLines(lines, max, page);
 }
 #endif
 

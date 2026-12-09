@@ -13,8 +13,10 @@ class UITask : public BaseUITask {
   unsigned long _started_at = 0;
 
   // Optional extra home-screen lines (e.g. the test bot's counter and log).
-  int (*_extra_lines)(void* ctx, char lines[][24], int max) = NULL;
+  // `page` counts button clicks made while the display is on.
+  int (*_extra_lines)(void* ctx, char lines[][24], int max, int page) = NULL;
   void* _extra_ctx = NULL;
+  int _page = 0;
 
 protected:
   long renderCurrScreen() override;
@@ -25,7 +27,7 @@ public:
 
   // When set and it returns lines, they replace the radio settings below the
   // node name on the home screen.
-  void setExtraLines(int (*fn)(void* ctx, char lines[][24], int max), void* ctx) { _extra_lines = fn; _extra_ctx = ctx; }
+  void setExtraLines(int (*fn)(void* ctx, char lines[][24], int max, int page), void* ctx) { _extra_lines = fn; _extra_ctx = ctx; }
   // Turn the display on (as a button click would) and restart the auto-off timer.
   void wake();
 

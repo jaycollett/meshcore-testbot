@@ -98,6 +98,7 @@ A bot on a shared channel spends everyone's airtime, so this one is careful:
 
 - 🤫 **Yields to other bots.** If another bot answers you first, this one stays quiet.
 - ⏱️ **Rate limited.** It sends at most one reply every 5 s, and each person gets one reply per 30 s (adjustable).
+- 🪣 **Airtime budget.** However many people ask, and whatever names they use, it answers at most 20 tests in any 10 minutes (adjustable). You can also have it ignore tests from more than a set number of hops away.
 - 🎯 **Exact matches only.** It never answers chatter, its own replies or other bots' replies.
 - 🚫 **Quiet, bot-only default.** A fresh install neither repeats traffic nor sends the 2-minute local announcements. It still announces itself across the mesh every couple of days so it shows up on maps. Turn repeating on only if your mesh wants another repeater there.
 
@@ -120,9 +121,11 @@ A bot on a shared channel spends everyone's airtime, so this one is careful:
 | Show distance (when locations are known) | on, miles | `bot dist on\|off`, `bot units mi\|km` |
 | Show the test counter and last tests on the screen | on | `bot screen on\|off` |
 | Per-person cooldown | 30 s | `bot cooldown <0–3600>` |
+| Airtime budget (tests answered per 10 minutes) | 20 | `bot budget <0–60>`, 0 = no limit |
+| Farthest test answered | any distance | `bot maxhops <0–64>`, 0 = any |
 | Also act as a repeater | off | `set repeat on\|off` |
 
-All of these are also in the setup page's form, and settings survive a reboot.
+All of these are also in the setup page's form, and settings survive a reboot. The setup page can also download the form as a file and load it again, to copy a setup to another node or restore it later (the admin password and private channel keys are never put in the file).
 
 ## Using the command line
 
@@ -146,6 +149,8 @@ See what is set, then change one thing at a time:
 bot                       show the main settings
 bot opts                  show distance, screen and units
 bot stats                 tests answered and other counters
+bot log                   the last tests: who, hops, signal, how long ago
+bot log 2                 one of them in detail, with its path
 
 bot trigger hello         also answer the word "hello"
 bot trigger off           remove the extra word
@@ -154,6 +159,8 @@ bot heard off             stop listing every route
 bot units km              distance in kilometres
 bot screen off            go back to the normal screen
 bot cooldown 60           one reply per person per minute
+bot budget 10             answer at most 10 tests per 10 minutes
+bot maxhops 4             ignore tests from more than 4 hops away
 ```
 
 Every command answers with `OK - ...` or with `Err - usage: ...` showing the right form. `on|off` in the table means type one of the two, for example `bot snr off`. Changes take effect at once and are saved, so there is no need to reboot. For distance, also give the node its location with `set lat 40.12` and `set lon -100.12` (the node shares that location in its announcements).
@@ -175,7 +182,7 @@ The full list with every detail is in [BOT.md](./BOT.md).
 
 **How does it know the distance?** From locations in announcements: the sender's, each repeater's and the bot's own (set it on the setup page under Advanced, or with `set lat` and `set lon`). The summary then ends with the path length, for example `| 12.3mi`. A leading `~` means some points had no location, and nothing is added when fewer than two are known. It adds a few characters to a message the bot sends anyway.
 
-**What does the screen show?** On boards with a display: the number of tests answered since power-up and in total, plus the last three (who, hops, signal, how long ago). The screen lights for 20 seconds when a test is answered.
+**What does the screen show?** On boards with a display: the number of tests answered since power-up and in total, plus the last three (who, hops, signal, how long ago). The screen lights for 20 seconds when a test is answered. Press the button while it is lit to see the last test hop by hop; press again to go back.
 
 **Why is the SNR only the "last hop"?** The bot can only measure the radio it heard directly. For a direct message (`0h`) that's you. Otherwise it's the last repeater on the path.
 

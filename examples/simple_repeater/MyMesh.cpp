@@ -805,7 +805,8 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
       if (parser.getType() == ADV_TYPE_REPEATER || parser.getType() == ADV_TYPE_ROOM) {
         bot.onRepeaterAdvert(id.pub_key, parser.getName(), lat, lon);
       }
-      if (located) bot.onLocatedAdvert(parser.getName(), lat, lon);   // for the distance in replies
+      // people send tests from companions; repeaters are already kept with their names
+      if (located && parser.getType() == ADV_TYPE_CHAT) bot.onLocatedAdvert(parser.getName(), lat, lon);
     }
   }
 }
@@ -819,7 +820,16 @@ int MyMesh::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channel
 void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                              uint8_t* data, size_t len) {
   bot.setSelfLocation((int32_t)(_prefs.node_lat * 1e6), (int32_t)(_prefs.node_lon * 1e6));
+  const bool was_pending = bot.hasPending();
   bot.onGroupData(packet, type, channel, data, len, recv_pkt_region, _prefs.node_name);
+  if (!was_pending && bot.hasPending()) {
+    // The reply goes out a few seconds from now, when recv_pkt_region belongs
+    // to some other packet: decide its scope now, the way sendFloodReply() does.
+    const bool is_wildcard = recv_pkt_region != NULL && recv_pkt_region->isWildcard();
+    const bool req_scope_known = recv_pkt_region != NULL && !is_wildcard
+                              && region_map.getTransportKeysFor(*recv_pkt_region, &bot_req_scope, 1) > 0;
+    bot_reply_scope = (uint8_t)mesh::chooseReplyScope(req_scope_known, is_wildcard, !default_scope.isNull());
+  }
 }
 
 // Test bot replies are ordinary flooded group texts. MyMesh owns the timestamp

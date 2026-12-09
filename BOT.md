@@ -78,6 +78,8 @@ place, keeping these defaults):
 | `bot dist on\|off` | on | Distance: when at least two points of the route have a known location, the path length is added (`\| 12.3mi` in the split summary, its own line in compact). Points are the sender (from its advert, matched by name, last 16 in RAM), each hop (from repeater/room adverts, saved with the names) and this node (`set lat` / `set lon`). A leading `~` means at least one point was unknown and skipped. |
 | `bot units mi\|km` | mi | Unit for the distance. |
 | `bot screen on\|off` | on | Boards with a display show `Tests: <since boot> (<all time>)` and the last three answered tests (`<sender> <hops>h <snr> <age>`) below the node name, and the display wakes for 20 s on each answered test. Off restores the stock screen. The all-time count is saved to `/bot_stats` at most every 30 minutes. |
+| `bot budget <0..60>` | 20 | Airtime budget: at most this many answered requests in any 10 minutes, whoever sends them (a token bucket: full at boot, one refills every 10 min / N). A request over budget is ignored. A reply that was yielded or failed to send does not count. `0` = no limit. |
+| `bot maxhops <0..64>` | 0 | `test` requests that arrived over more hops than this are ignored. `0` = any distance. `ping` and `help` are not affected. |
 | `bot cooldown <0..3600>` | 30 | Per-sender cooldown in seconds: the same sender label gets at most one reply per window (last 8 senders remembered). `0` turns it off. The 5 s global gate still applies. |
 
 `bot stats` counts tests answered (since boot and all time), replies dropped
@@ -85,13 +87,27 @@ by yield and triggers ignored by the cooldown since boot, and how many
 repeater names are known:
 
 ```
-bot stats: answered 4 (212 all), yielded 2, cooled 5, repeater names 23
+bot stats: answered 4 (212 all), yielded 2, cooled 5, capped 0, too far 1, repeater names 23
 ```
+
+`capped` and `too far` count requests ignored by the budget and by `maxhops`.
+
+`bot log` lists the answered tests since boot (the last 20, newest first, as
+many as fit one reply), and `bot log <n>` shows one with its path:
+
+```
+bot log: 1 Bob 0h -2.25 1m; 2 Alice 2h 6.5 4m
+2: Alice, 4m ago, 2 hops, snr 6.5, heard 2x, path Downtown > 5438
+```
+
+The log is kept in RAM only. On a board with a display, a button click while
+the screen is on switches to a second page with the last test's hops, one per
+line.
 
 `bot opts` shows the remaining options:
 
 ```
-bot opts: dist on, screen on, units mi
+bot opts: dist on, screen on, units mi, budget 20, maxhops 0
 ```
 
 The status line:
@@ -144,7 +160,10 @@ bot names on | off             repeater names instead of hex in paths
 bot dist on | off              path length in replies when locations are known
 bot units mi | km              distance unit
 bot screen on | off            test counter and recent tests on the display
-bot opts                       show dist, screen and units
+bot budget <0..60>             answered requests per 10 minutes (0 = no limit)
+bot maxhops <0..64>            ignore tests from farther away (0 = any)
+bot log [<n>]                  answered tests since boot; one in detail
+bot opts                       show dist, screen, units, budget, maxhops
 bot stats                      answered/yield/cooldown counters, known names
 bot yield on | off             drop our reply if another bot answers first
 bot cooldown <0..3600>         per-sender cooldown in seconds (0 = off)
@@ -160,7 +179,7 @@ bot: off, name (node), chan (none)
 Errors:
 
 ```
-Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|opts|stats
+Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats
 Err - name must be 1..16 chars
 Err - usage: chan #<name>|<psk-hex> | chan off
 Err - chan name must be 1..15 chars

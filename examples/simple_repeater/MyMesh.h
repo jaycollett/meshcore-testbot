@@ -100,6 +100,8 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t last_read_time;
   RateLimiter discover_limiter, anon_limiter;
   ChatBot bot;   // channel test bot (TESTBOT.md)
+  TransportKey bot_req_scope;       // scope of the request the bot is answering
+  uint8_t bot_reply_scope = mesh::REPLY_SCOPE_NONE;
   MeshTime mesh_time;
   uint32_t pending_discover_tag;
   unsigned long pending_discover_until;
@@ -198,7 +200,11 @@ public:
   // requester's path hash size so the reply travels like the request did
   void sendBotReply(mesh::Packet* pkt, uint32_t delay_ms, uint8_t path_hash_size) {
     if (path_hash_size < 1 || path_hash_size > 3) path_hash_size = _prefs.path_hash_mode + 1;
-    sendFloodScoped(default_scope, pkt, delay_ms, path_hash_size);
+    switch (bot_reply_scope) {
+      case mesh::REPLY_SCOPE_REQUEST: sendFloodScoped(bot_req_scope, pkt, delay_ms, path_hash_size); break;
+      case mesh::REPLY_SCOPE_DEFAULT: sendFloodScoped(default_scope, pkt, delay_ms, path_hash_size); break;
+      default:                        sendFlood(pkt, delay_ms, path_hash_size); break;   // requester was un-scoped
+    }
   }
 
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);

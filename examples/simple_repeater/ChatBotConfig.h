@@ -9,7 +9,7 @@
 
 #define BOT_CFG_FILE          "/bot_cfg"
 #define BOT_CFG_MAGIC         "BOTC"
-#define BOT_CFG_VERSION       3   // v1 and v2 records still load
+#define BOT_CFG_VERSION       4   // v1, v2 and v3 records still load
 
 #define BOT_NAME_MAX          16   // reply name, NUL not included
 #define BOT_TRIGGER_MAX       15   // custom trigger word, NUL not included
@@ -50,8 +50,18 @@
 #define BOT_OPT2_KM           0x08 // distance in km (default miles)
 #define BOT_OPT2_ALL          0x0D
 
-#define BOT_SENDER_LOCS       16   // sender locations remembered (RAM only)
+#define BOT_SENDER_MAX        32   // sender name bytes kept for the mention (node names are up to 31)
+#define BOT_SENDER_LOCS       24   // sender locations remembered (RAM only)
 #define BOT_RECENT_TESTS      3    // tests shown on the display
+#define BOT_LOG_SIZE          20   // answered tests kept for `bot log` (RAM only)
+#define BOT_LOG_PATH_BYTES    24   // path bytes kept per logged test
+
+// Airtime budget: at most this many replies in any 10 minutes (0 = no limit).
+// A token bucket: full at boot, one reply's worth refills every 10 min / N.
+#define BOT_BUDGET_WINDOW_MS  (10UL * 60 * 1000)
+#define BOT_BUDGET_MAX        60
+#define BOT_DEFAULT_BUDGET    20
+#define BOT_MAXHOPS_MAX       64   // `bot maxhops`: 0 = answer from any distance
 #define BOT_STATS_FILE        "/bot_stats"
 #define BOT_STATS_SAVE_MS     (30UL * 60 * 1000)   // lifetime counter: at most one flash write per 30 min
 
@@ -104,7 +114,7 @@ struct BotCfgRecordV2 {
 static_assert(sizeof(BotCfgRecordV2) == BOT_CFG_V2_PAYLOAD_BYTES,
               "the v2 bot config record is frozen at 60 bytes");
 
-struct BotCfgRecord {
+struct BotCfgRecordV3 {
   char     magic[4];                //  0  "BOTC"
   uint8_t  version;                 //  4  3
   uint8_t  enabled;                 //  5
@@ -116,9 +126,29 @@ struct BotCfgRecord {
   uint16_t cooldown_s;              // 58  0..BOT_COOLDOWN_MAX_S
   char     trigger[BOT_TRIGGER_MAX + 1]; // 60  lowercase, "" = none
 };                                   // = 76 B
-#define BOT_CFG_PAYLOAD_BYTES 76
-#define BOT_CFG_RECORD_BYTES  78   // payload + 2 B CRC-16
+#define BOT_CFG_V3_PAYLOAD_BYTES 76
+#define BOT_CFG_V3_RECORD_BYTES  78
+static_assert(sizeof(BotCfgRecordV3) == BOT_CFG_V3_PAYLOAD_BYTES,
+              "the v3 bot config record is frozen at 76 bytes");
+
+struct BotCfgRecord {
+  char     magic[4];                //  0  "BOTC"
+  uint8_t  version;                 //  4  4
+  uint8_t  enabled;                 //  5
+  char     name[BOT_NAME_MAX + 1];  //  6  17 B
+  uint8_t  psk_len;                 // 23  0 (no channel), 16 or 32
+  uint8_t  psk[32];                 // 24  zero-padded
+  uint8_t  opts;                    // 56  BOT_OPT_* bits
+  uint8_t  opts2;                   // 57  BOT_OPT2_* bits (0 in older records)
+  uint16_t cooldown_s;              // 58  0..BOT_COOLDOWN_MAX_S
+  char     trigger[BOT_TRIGGER_MAX + 1]; // 60  lowercase, "" = none
+  uint8_t  budget;                  // 76  replies per 10 min, 0 = no limit
+  uint8_t  max_hops;                // 77  0 = any distance
+  uint8_t  reserved[2];             // 78  0
+};                                   // = 80 B
+#define BOT_CFG_PAYLOAD_BYTES 80
+#define BOT_CFG_RECORD_BYTES  82   // payload + 2 B CRC-16
 static_assert(sizeof(BotCfgRecord) == BOT_CFG_PAYLOAD_BYTES,
-              "the bot config record is frozen at 76 bytes");
+              "the bot config record is frozen at 80 bytes");
 
 #endif // _CHAT_BOT_CONFIG_H

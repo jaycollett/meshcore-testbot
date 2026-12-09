@@ -60,7 +60,7 @@ private:
     uint8_t pkt_hash[MAX_HASH_SIZE];  // identifies every copy of the request
     // split layout needs the raw facts, composed at send time
     uint8_t kind;                     // BotReply
-    char head[BOT_NAME_MAX * 2 + 8];  // "<name>: @[<sender>]"
+    char head[32 + BOT_SENDER_MAX + 8];  // "<name>: @[<sender>]" (the name may be a 31-char node name)
     char name[40];                    // "<name>: " (node names can be up to 31 chars)
     int8_t snr_q;
     uint8_t hash_size;
@@ -68,7 +68,7 @@ private:
     uint8_t path[MAX_PATH_SIZE];
     bool sender_loc;                  // the sender's location is known
     int32_t sender_lat, sender_lon;
-    char sender[BOT_NAME_MAX + 1];    // for the display log
+    char sender[13];                  // plain ASCII, for the display and the log
     uint32_t req_ts;                  // sender's timestamp from the request
     uint32_t rx_ms;                   // millis() when the request arrived
   } pending;
@@ -107,8 +107,25 @@ private:
   void formatDistance(char* out, size_t cap) const;
 
   // display: counters and the last few answered tests
-  struct RecentTest { char sender[9]; uint8_t hops; int8_t snr_q; uint32_t ms; bool used; };
-  RecentTest recent_tests[BOT_RECENT_TESTS];
+  // newest first; the display shows the first few, `bot log` all of them
+  struct LoggedTest {
+    char sender[13];                   // plain ASCII, shortened
+    uint8_t hops, hash_size, path_bytes, copies;
+    int8_t snr_q;
+    uint32_t ms;
+    uint8_t path[BOT_LOG_PATH_BYTES];
+    bool used;
+  };
+  LoggedTest test_log[BOT_LOG_SIZE];
+  uint8_t pending_copies;              // routes the pending request arrived by
+
+  // airtime budget (token bucket, in milliseconds of credit) and hop limit
+  uint8_t budget;                      // replies per 10 min, 0 = no limit
+  uint8_t max_hops;                    // 0 = any distance
+  uint32_t budget_credit_ms, budget_seen_ms;
+  uint32_t capped, too_far;            // triggers ignored by each (RAM only)
+  uint32_t budgetCost() const { return budget ? BOT_BUDGET_WINDOW_MS / budget : 0; }
+  void budgetRefill(uint32_t now);
   uint32_t answered_boot, answered_total, saved_total, stats_saved_ms;
   bool screen_wake;
   void noteAnswered();
@@ -159,7 +176,19 @@ public:
   void setSelfLocation(int32_t lat, int32_t lon) { self_lat = lat; self_lon = lon; }
 
   // Display support: fills up to `max` lines; returns the count (0 = bot off).
-  int screenLines(char lines[][24], int max) const;
+  // page 0: counter and recent tests; page 1: the last test's hops.
+  int screenLines(char lines[][24], int max, int page = 0) const;
+
+  // `bot log`: the summary list, or one entry (1 = newest) in detail.
+  void formatLog(char* out, size_t cap) const;
+  bool formatLogEntry(int n, char* out, size_t cap) const;
+
+  uint8_t getBudget() const { return budget; }
+  uint8_t getMaxHops() const { return max_hops; }
+  void setBudget(uint8_t n);
+  void setMaxHops(uint8_t n);
+  uint32_t getCapped() const { return capped; }
+  uint32_t getTooFar() const { return too_far; }
   bool takeScreenWake() { bool w = screen_wake; screen_wake = false; return w; }
   uint32_t getAnsweredBoot() const { return answered_boot; }
   uint32_t getAnsweredTotal() const { return answered_total; }

@@ -26,7 +26,13 @@ void ChatBot::resetToDefaults() {
   opts2 = 0;
   memset(sender_locs, 0, sizeof(sender_locs));
   self_lat = self_lon = 0;
-  memset(recent_tests, 0, sizeof(recent_tests));
+  memset(test_log, 0, sizeof(test_log));
+  pending_copies = 0;
+  budget = BOT_DEFAULT_BUDGET;
+  max_hops = 0;
+  budget_credit_ms = BOT_BUDGET_WINDOW_MS;   // a full bucket at boot
+  budget_seen_ms = 0;
+  capped = too_far = 0;
   answered_boot = answered_total = saved_total = 0;
   stats_saved_ms = 0;
   screen_wake = false;
@@ -182,35 +188,138 @@ void ChatBot::formatDistance(char* out, size_t cap) const {
 void ChatBot::noteAnswered() {
   answered_boot++;
   answered_total++;
-  for (int i = BOT_RECENT_TESTS - 1; i > 0; i--) recent_tests[i] = recent_tests[i - 1];
-  RecentTest& r = recent_tests[0];
+  for (int i = BOT_LOG_SIZE - 1; i > 0; i--) test_log[i] = test_log[i - 1];
+  LoggedTest& r = test_log[0];
   memset(&r, 0, sizeof(r));
   snprintf(r.sender, sizeof(r.sender), "%s", pending.sender);
+  r.hash_size = pending.hash_size;
   r.hops = pending.hash_size ? pending.path_bytes / pending.hash_size : 0;
+  r.path_bytes = pending.path_bytes > BOT_LOG_PATH_BYTES ? BOT_LOG_PATH_BYTES : pending.path_bytes;
+  memcpy(r.path, pending.path, r.path_bytes);
+  r.copies = pending_copies;
   r.snr_q = pending.snr_q;
   r.ms = millis();
   r.used = true;
   if (!(opts2 & BOT_OPT2_SCREEN_OFF)) screen_wake = true;
 }
 
-int ChatBot::screenLines(char lines[][24], int max) const {
+static void fmtAge(char* out, size_t cap, uint32_t now, uint32_t then) {
+  uint32_t mins = (int32_t)(now - then) < 0 ? 0 : (uint32_t)(now - then) / 60000u;
+  if (mins < 60) snprintf(out, cap, "%lum", (unsigned long)mins);
+  else if (mins < 60 * 48) snprintf(out, cap, "%luh", (unsigned long)(mins / 60));
+  else snprintf(out, cap, "%lud", (unsigned long)(mins / 1440));
+}
+
+int ChatBot::screenLines(char lines[][24], int max, int page) const {
   if (!enabled || psk_len == 0 || max < 1 || (opts2 & BOT_OPT2_SCREEN_OFF)) return 0;
   int n = 0;
-  snprintf(lines[n++], 24, "Tests: %lu (%lu all)", (unsigned long)answered_boot, (unsigned long)answered_total);
   const uint32_t now = millis();
+  char age[8];
+  if ((page & 1) && test_log[0].used) {
+    // the last test: who, then one hop per line (what the channel reply said)
+    const LoggedTest& r = test_log[0];
+    fmtAge(age, sizeof(age), now, r.ms);
+    snprintf(lines[n++], 24, "%.8s %uh %d %s", r.sender, (unsigned)r.hops, r.snr_q / 4, age);
+    if (r.hops == 0 && n < max) snprintf(lines[n++], 24, "direct");
+    const uint8_t stored = r.hash_size ? r.path_bytes / r.hash_size : 0;
+    for (uint8_t h = 0; h < stored && n < max; h++) {
+      if (n == max - 1 && h + 1 < r.hops) {      // last line, more hops than fit
+        snprintf(lines[n++], 24, "+%u more hops", (unsigned)(r.hops - h));
+        break;
+      }
+      char label[RNAMES_NAME_MAX + 8];
+      hopLabel(&r.path[h * r.hash_size], r.hash_size, label, sizeof(label));
+      snprintf(lines[n++], 24, "%u %s", (unsigned)(h + 1), label);
+    }
+    return n;
+  }
+  snprintf(lines[n++], 24, "Tests: %lu (%lu all)", (unsigned long)answered_boot, (unsigned long)answered_total);
   for (int i = 0; i < BOT_RECENT_TESTS && n < max; i++) {
-    const RecentTest& r = recent_tests[i];
+    const LoggedTest& r = test_log[i];
     if (!r.used) break;
-    uint32_t mins = (uint32_t)(now - r.ms) / 60000u;
-    char age[8];
-    if (mins < 60) snprintf(age, sizeof(age), "%lum", (unsigned long)mins);
-    else if (mins < 60 * 48) snprintf(age, sizeof(age), "%luh", (unsigned long)(mins / 60));
-    else snprintf(age, sizeof(age), "%lud", (unsigned long)(mins / 1440));
-    int whole = r.snr_q / 4;   // whole dB is enough on a small screen
-    snprintf(lines[n++], 24, "%s %uh %d %s", r.sender, (unsigned)r.hops, whole, age);
+    fmtAge(age, sizeof(age), now, r.ms);
+    // whole dB is enough on a small screen
+    snprintf(lines[n++], 24, "%.8s %uh %d %s", r.sender, (unsigned)r.hops, r.snr_q / 4, age);
   }
   if (n == 1 && n < max) snprintf(lines[n++], 24, "Waiting for a test");
   return n;
+}
+
+// "1 Alice 2h 6.5 3m; 2 Bob 0h -2 1h; ... (+12 more)" -- newest first, as many
+// as fit one CLI reply.
+void ChatBot::formatLog(char* out, size_t cap) const {
+  CliBuf buf(out, cap);
+  const uint32_t now = millis();
+  int total = 0;
+  for (const LoggedTest& r : test_log) if (r.used) total++;
+  if (total == 0) { buf.addStr("bot log: no tests answered since boot"); return; }
+  buf.addStr("bot log:");
+  int shown = 0;
+  for (int i = 0; i < total; i++) {
+    const LoggedTest& r = test_log[i];
+    char snr[12], age[8], item[48];
+    fmtSnr(snr, sizeof(snr), r.snr_q);
+    fmtAge(age, sizeof(age), now, r.ms);
+    snprintf(item, sizeof(item), "%s %d %s %uh %s %s", i ? ";" : "", i + 1, r.sender, (unsigned)r.hops, snr, age);
+    if (strlen(out) + strlen(item) + 14 > cap) break;   // keep room for "; (+NN more)"
+    buf.addStr(item);
+    shown++;
+  }
+  if (shown < total) buf.add("; (+%d more)", total - shown);
+}
+
+// "3: Alice, 12m ago, 2 hops, snr 6.5, heard 2x, path Downtown > 5438"
+bool ChatBot::formatLogEntry(int n, char* out, size_t cap) const {
+  if (n < 1 || n > BOT_LOG_SIZE || !test_log[n - 1].used) return false;
+  const LoggedTest& r = test_log[n - 1];
+  char snr[12], age[8];
+  fmtSnr(snr, sizeof(snr), r.snr_q);
+  fmtAge(age, sizeof(age), millis(), r.ms);
+  CliBuf buf(out, cap);
+  buf.add("%d: %s, %s ago, ", n, r.sender, age);
+  if (r.hops == 0) buf.addStr("direct");
+  else buf.add("%u hop%s", (unsigned)r.hops, r.hops == 1 ? "" : "s");
+  buf.add(", snr %s", snr);
+  if (r.copies >= 2) buf.add(", heard %ux", (unsigned)r.copies);
+  if (r.hops) {
+    buf.addStr(", path");
+    const uint8_t stored = r.hash_size ? r.path_bytes / r.hash_size : 0;
+    for (uint8_t h = 0; h < stored; h++) {
+      char label[RNAMES_NAME_MAX + 8];
+      hopLabel(&r.path[h * r.hash_size], r.hash_size, label, sizeof(label));
+      buf.add("%s %s", h ? " >" : "", label);
+    }
+    if (stored < r.hops) buf.addStr(" > ...");
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------- airtime budget
+
+void ChatBot::budgetRefill(uint32_t now) {
+  uint32_t gained = (uint32_t)(now - budget_seen_ms);
+  budget_seen_ms = now;
+  if (gained >= BOT_BUDGET_WINDOW_MS || budget_credit_ms + gained >= BOT_BUDGET_WINDOW_MS) {
+    budget_credit_ms = BOT_BUDGET_WINDOW_MS;
+  } else {
+    budget_credit_ms += gained;
+  }
+}
+
+void ChatBot::setBudget(uint8_t n) {
+  if (n > BOT_BUDGET_MAX) n = BOT_BUDGET_MAX;
+  if (n == budget) return;
+  budget = n;
+  budget_credit_ms = BOT_BUDGET_WINDOW_MS;
+  budget_seen_ms = millis();
+  save_flag.markDirty();
+}
+
+void ChatBot::setMaxHops(uint8_t n) {
+  if (n > BOT_MAXHOPS_MAX) n = BOT_MAXHOPS_MAX;
+  if (n == max_hops) return;
+  max_hops = n;
+  save_flag.markDirty();
 }
 
 struct BotStatsRecord { char magic[4]; uint32_t total; };
@@ -329,6 +438,7 @@ void ChatBot::sendSplit() {
   HeardEntry list[BOT_HEARD_RING];
   int n = 0;
   const int copies = collectHeard(list, &n);
+  pending_copies = (uint8_t)(copies > 255 ? 255 : copies);
   const uint8_t hops = pending.hash_size ? pending.path_bytes / pending.hash_size : 0;
 
   char first[BOT_TEXT_MAX + 1];
@@ -350,6 +460,7 @@ void ChatBot::sendSplit() {
   if (!sendText(0, first, strlen(first))) {
     last_reply_ms = pending.prev_reply_ms;    // a failed send leaves no rate state behind
     has_replied = pending.prev_has_replied;
+    budget_credit_ms += budgetCost();
     return;
   }
   noteAnswered();
@@ -401,6 +512,12 @@ void ChatBot::tick() {
   if (!enabled || psk_len == 0 || send == NULL) return;
   if ((opts & BOT_OPT_SPLIT) && pending.kind != BOT_HELP) { sendSplit(); return; }
   if (opts & BOT_OPT_HEARD) appendHeard(pending.text, sizeof(pending.text));
+  {
+    HeardEntry list[BOT_HEARD_RING];
+    int n = 0;
+    const int copies = collectHeard(list, &n);
+    pending_copies = (uint8_t)(copies > 255 ? 255 : copies);
+  }
   if (pending.kind != BOT_HELP) {
     // compact layout: the distance as an extra line, when it fits
     char extra[20];
@@ -413,6 +530,7 @@ void ChatBot::tick() {
     // a failed send leaves no rate state behind
     last_reply_ms = pending.prev_reply_ms;
     has_replied = pending.prev_has_replied;
+    budget_credit_ms += budgetCost();
   } else if (pending.kind != BOT_HELP) {
     noteAnswered();
   }
@@ -556,17 +674,44 @@ static BotReply classify(const char* text) {
 }
 
 // A sender name is an unauthenticated display label, not an identity.
+// Apps only treat "@[name]" as a mention when the name matches exactly, so
+// the name is kept whole, emoji and all (UTF-8 bytes pass through); only
+// control bytes go. `out` holds BOT_SENDER_MAX + 1 bytes.
 static void sanitizeSender(const char* in, char* out) {
   size_t n = 0;
-  for (const char* p = in; *p; p++) {
+  for (const char* p = in; *p && n < BOT_SENDER_MAX; p++) {
     unsigned char c = (unsigned char)*p;
-    if (c >= 0x20 && c <= 0x7e && (n > 0 || c != ' ')) {
-      if (n < BOT_NAME_MAX) out[n++] = (char)c;
-    }
+    if (c < 0x20 || c == 0x7f) continue;
+    if (c == ' ' && n == 0) continue;
+    out[n++] = (char)c;
+  }
+  // never end inside a multi-byte character
+  size_t k = n;
+  while (k > 0 && ((unsigned char)out[k - 1] & 0xC0) == 0x80) k--;   // continuation bytes
+  if (k > 0 && ((unsigned char)out[k - 1] & 0x80)) {
+    unsigned char lead = (unsigned char)out[k - 1];
+    size_t need = (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : (lead & 0xF8) == 0xF0 ? 4 : 0;
+    n = (need == 0 || (k - 1) + need > n) ? k - 1 : (k - 1) + need;   // cut character: drop it
+  } else {
+    n = k;   // ASCII end, or stray continuation bytes with no lead
   }
   while (n && out[n - 1] == ' ') n--;
   out[n] = 0;
   if (n == 0) strcpy(out, "anon");
+}
+
+// Plain-ASCII short form for the display.
+static void displaySender(const char* in, char* out, size_t cap) {
+  size_t n = 0;
+  for (const char* p = in; *p && n + 1 < cap; p++) {
+    unsigned char c = (unsigned char)*p;
+    if (c < 0x20 || c > 0x7e) continue;
+    if (c == ' ' && (n == 0 || out[n - 1] == ' ')) continue;
+    out[n++] = (char)c;
+  }
+  while (n && out[n - 1] == ' ') n--;
+  out[n] = 0;
+  if (n == 0) snprintf(out, cap, "anon");
 }
 
 // One hex group per hop, sized by the sender's path hash size. An empty path
@@ -633,7 +778,7 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   if ((data[4] >> 2) != TXT_TYPE_PLAIN) return;
   if (memcmp(psk, channel.secret, sizeof(psk)) != 0) return;  // hash collision guard
 
-  char sender[24], text[BOT_TEXT_MAX + 1];
+  char sender[BOT_SENDER_MAX + 1], text[BOT_TEXT_MAX + 1];
   bool has_text = false, has_sender = false;
   size_t parsed_len = 0;
   parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender,
@@ -646,6 +791,8 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
       strstr(text, pending.mention) != NULL) {
     cancelPending();
     yielded++;
+    budget_credit_ms += budgetCost();   // never sent: give the budget back
+    if (budget_credit_ms > BOT_BUDGET_WINDOW_MS) budget_credit_ms = BOT_BUDGET_WINDOW_MS;
     return;
   }
 
@@ -667,11 +814,20 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   if (kind == BOT_NONE && trigger[0] && strcmp(text + start, trigger) == 0) kind = BOT_PATH;
   if (kind == BOT_NONE) return;
 
+  if (kind == BOT_PATH && max_hops && pkt->getPathHashCount() > max_hops) { too_far++; return; }
+
   const uint32_t who = senderHash(has_sender ? sender : "");
   if (senderCooling(who, now)) { cooled++; return; }
 
+  // Airtime budget, last: only a reply we would otherwise send spends it.
+  if (budget) {
+    budgetRefill(now);
+    if (budget_credit_ms < budgetCost()) { capped++; return; }
+    budget_credit_ms -= budgetCost();
+  }
+
   char reply[BOT_TEXT_MAX + 1];
-  char from[BOT_NAME_MAX + 1];
+  char from[BOT_SENDER_MAX + 1];
   sanitizeSender(sender, from);
   if (kind == BOT_HELP) {
     if (trigger[0]) snprintf(reply, sizeof(reply), "Commands: ping, test, %s", trigger);
@@ -706,7 +862,7 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
     snprintf(pending.head, sizeof(pending.head), "%s: @[%s]", nm, from);
     snprintf(pending.name, sizeof(pending.name), "%s: ", nm);
   }
-  snprintf(pending.sender, sizeof(pending.sender), "%s", from);
+  displaySender(from, pending.sender, sizeof(pending.sender));
   pending.sender_loc = false;
   if (has_sender && sender[0]) {
     const uint32_t h = nameHash(sender);
@@ -744,8 +900,8 @@ static bool botCommonValid(const uint8_t* raw, uint8_t want_version) {
   return memchr(rec.name, 0, sizeof(rec.name)) != NULL;
 }
 
-// Read one whole record file (v1 or v2) into `raw`. Returns the payload size
-// (56 or 60) when the size, version, fields and CRC all check out, else 0.
+// Read one whole record file (any version) into `raw`. Returns the payload
+// size when the size, version, fields and CRC all check out, else 0.
 static size_t botReadRecord(File& f, uint8_t* raw /* >= BOT_CFG_RECORD_BYTES + 1 */) {
   size_t n = 0;
   while (n < BOT_CFG_RECORD_BYTES + 1) {
@@ -756,6 +912,7 @@ static size_t botReadRecord(File& f, uint8_t* raw /* >= BOT_CFG_RECORD_BYTES + 1
   size_t payload;
   uint8_t version;
   if (n == BOT_CFG_RECORD_BYTES) { payload = BOT_CFG_PAYLOAD_BYTES; version = BOT_CFG_VERSION; }
+  else if (n == BOT_CFG_V3_RECORD_BYTES) { payload = BOT_CFG_V3_PAYLOAD_BYTES; version = 3; }
   else if (n == BOT_CFG_V2_RECORD_BYTES) { payload = BOT_CFG_V2_PAYLOAD_BYTES; version = 2; }
   else if (n == BOT_CFG_V1_RECORD_BYTES) { payload = BOT_CFG_V1_PAYLOAD_BYTES; version = 1; }
   else return 0;   // short, long, or trailing bytes
@@ -767,10 +924,14 @@ static size_t botReadRecord(File& f, uint8_t* raw /* >= BOT_CFG_RECORD_BYTES + 1
     const BotCfgRecordV2& rec = *(const BotCfgRecordV2*)raw;   // v3 shares the v2 prefix
     if (rec.cooldown_s > BOT_COOLDOWN_MAX_S) return 0;
   }
-  if (version == BOT_CFG_VERSION) {
-    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+  if (version >= 3) {
+    const BotCfgRecordV3& rec = *(const BotCfgRecordV3*)raw;   // v4 shares the v3 prefix
     if (memchr(rec.trigger, 0, sizeof(rec.trigger)) == NULL) return 0;
     if (rec.trigger[0] && !validTrigger(rec.trigger)) return 0;
+  }
+  if (version == BOT_CFG_VERSION) {
+    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+    if (rec.budget > BOT_BUDGET_MAX || rec.max_hops > BOT_MAXHOPS_MAX) return 0;
   }
   return payload;
 }
@@ -789,6 +950,8 @@ static bool botWriteFile(File& f, void* ctx) {
   rec.opts2 = bot.getOptions2();
   rec.cooldown_s = bot.getCooldown();
   memcpy(rec.trigger, bot.getTrigger(), sizeof(rec.trigger));
+  rec.budget = bot.getBudget();
+  rec.max_hops = bot.getMaxHops();
   uint16_t crc = crc16_ccitt((const uint8_t*)&rec, sizeof(rec));
   return f.write((const uint8_t*)&rec, sizeof(rec)) == sizeof(rec)
       && f.write((const uint8_t*)&crc, sizeof(crc)) == sizeof(crc);
@@ -833,10 +996,15 @@ void ChatBot::load(FILESYSTEM* fs) {
     opts = rec.opts & BOT_OPT_ALL;
     cooldown_s = rec.cooldown_s;
   }
-  if (payload == BOT_CFG_PAYLOAD_BYTES) {
-    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+  if (payload >= BOT_CFG_V3_PAYLOAD_BYTES) {
+    const BotCfgRecordV3& rec = *(const BotCfgRecordV3*)raw;
     memcpy(trigger, rec.trigger, sizeof(trigger));
     opts2 = rec.opts2 & BOT_OPT2_ALL;
+  }
+  if (payload == BOT_CFG_PAYLOAD_BYTES) {
+    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+    budget = rec.budget;
+    max_hops = rec.max_hops;
   } else {
     save_flag.markDirty();   // upgrade an older record in place; new fields keep defaults
   }
@@ -918,9 +1086,10 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     snprintf(reply, CLI_REPLY_MAX, "OK - layout %s", arg);
   } else if (strcmp(verb, "stats") == 0) {
     if (!cliNoExtra(p, reply, "Err - usage: bot stats")) return;
-    snprintf(reply, CLI_REPLY_MAX, "bot stats: answered %lu (%lu all), yielded %lu, cooled %lu, repeater names %d",
+    snprintf(reply, CLI_REPLY_MAX, "bot stats: answered %lu (%lu all), yielded %lu, cooled %lu, capped %lu, too far %lu, repeater names %d",
              (unsigned long)bot.getAnsweredBoot(), (unsigned long)bot.getAnsweredTotal(),
              (unsigned long)bot.getYielded(), (unsigned long)bot.getCooled(),
+             (unsigned long)bot.getCapped(), (unsigned long)bot.getTooFar(),
              bot.getNames().count());
   } else if (strcmp(verb, "snr") == 0 || strcmp(verb, "yield") == 0 || strcmp(verb, "heard") == 0 ||
              strcmp(verb, "names") == 0 || strcmp(verb, "time") == 0) {
@@ -939,9 +1108,10 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     snprintf(reply, CLI_REPLY_MAX, "OK - %s %s", verb, on ? "on" : "off");
   } else if (strcmp(verb, "opts") == 0) {
     if (!cliNoExtra(p, reply, "Err - usage: bot opts")) return;
-    snprintf(reply, CLI_REPLY_MAX, "bot opts: dist %s, screen %s, units %s",
+    snprintf(reply, CLI_REPLY_MAX, "bot opts: dist %s, screen %s, units %s, budget %u, maxhops %u",
              bot.hasOption2(BOT_OPT2_DIST_OFF) ? "off" : "on",
-             bot.hasOption2(BOT_OPT2_SCREEN_OFF) ? "off" : "on", bot.hasOption2(BOT_OPT2_KM) ? "km" : "mi");
+             bot.hasOption2(BOT_OPT2_SCREEN_OFF) ? "off" : "on", bot.hasOption2(BOT_OPT2_KM) ? "km" : "mi",
+             (unsigned)bot.getBudget(), (unsigned)bot.getMaxHops());
   } else if (strcmp(verb, "dist") == 0 || strcmp(verb, "screen") == 0) {
     const uint8_t bit = verb[0] == 'd' ? BOT_OPT2_DIST_OFF : BOT_OPT2_SCREEN_OFF;
     char* arg = nextToken(&p);
@@ -952,6 +1122,35 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     const bool on = arg[1] == 'n';
     bot.setOption2(bit, !on);   // stored as "off" switches
     snprintf(reply, CLI_REPLY_MAX, "OK - %s %s", verb, on ? "on" : "off");
+  } else if (strcmp(verb, "budget") == 0 || strcmp(verb, "maxhops") == 0) {
+    const bool is_budget = verb[0] == 'b';
+    const unsigned top = is_budget ? BOT_BUDGET_MAX : BOT_MAXHOPS_MAX;
+    char usage[72];
+    snprintf(usage, sizeof(usage), is_budget ? "Err - usage: bot budget <0..%u replies per 10 min, 0 = no limit>"
+                                             : "Err - usage: bot maxhops <0..%u, 0 = any distance>", top);
+    char* arg = nextToken(&p);
+    if (!cliNoExtra(p, reply, usage)) return;
+    if (arg == NULL || arg[0] == 0 || strlen(arg) > 2) { strcpy(reply, usage); return; }
+    unsigned v = 0;
+    for (const char* c = arg; *c; c++) {
+      if (*c < '0' || *c > '9') { strcpy(reply, usage); return; }
+      v = v * 10 + (unsigned)(*c - '0');
+    }
+    if (v > top) { strcpy(reply, usage); return; }
+    if (is_budget) bot.setBudget((uint8_t)v); else bot.setMaxHops((uint8_t)v);
+    snprintf(reply, CLI_REPLY_MAX, "OK - %s %u", verb, v);
+  } else if (strcmp(verb, "log") == 0) {
+    char* arg = nextToken(&p);
+    const char* usage = "Err - usage: bot log [<1..20>]";
+    if (!cliNoExtra(p, reply, usage)) return;
+    if (arg == NULL) { bot.formatLog(reply, CLI_REPLY_MAX); return; }
+    int v = 0;
+    for (const char* c = arg; *c; c++) {
+      if (*c < '0' || *c > '9' || v > 99) { strcpy(reply, usage); return; }
+      v = v * 10 + (*c - '0');
+    }
+    if (v < 1 || v > BOT_LOG_SIZE) { strcpy(reply, usage); return; }
+    if (!bot.formatLogEntry(v, reply, CLI_REPLY_MAX)) snprintf(reply, CLI_REPLY_MAX, "bot log: no entry %d", v);
   } else if (strcmp(verb, "units") == 0) {
     char* arg = nextToken(&p);
     const char* usage = "Err - usage: bot units mi|km";
@@ -985,6 +1184,6 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     bot.setCooldown((uint16_t)v);
     snprintf(reply, CLI_REPLY_MAX, "OK - cooldown %us", v);
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|opts|stats");
+    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats");
   }
 }
