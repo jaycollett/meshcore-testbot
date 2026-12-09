@@ -15,6 +15,10 @@ on:
         description: 'Publish a release, e.g. 1.19.0.1 (tag testbot-v<version>). Leave empty to only build.'
         required: false
         default: ''
+      publish_page:
+        description: 'Publish the setup page to GitHub Pages without making a release.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -80,7 +84,7 @@ jobs:
   # firmware to GitHub Pages. One-time repo setting: Settings > Pages >
   # Source: GitHub Actions.
   pages:
-    if: startsWith(github.ref, 'refs/tags/testbot-v') || inputs.release_version != ''
+    if: startsWith(github.ref, 'refs/tags/testbot-v') || inputs.release_version != '' || inputs.publish_page
     needs: firmware
     runs-on: ubuntu-latest
     permissions:
@@ -100,6 +104,7 @@ jobs:
           RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
           VERSION="${RELEASE_VERSION:-${GITHUB_REF_NAME##*-v}}"
+          case "$GITHUB_REF" in refs/tags/*) ;; *) [ -n "$RELEASE_VERSION" ] || VERSION="main-${GITHUB_SHA::7}" ;; esac
           mkdir -p site/firmware
           cp web/index.html site/
           for env in heltec_v4_repeater heltec_v4_tft_repeater Heltec_v3_repeater; do
