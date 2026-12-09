@@ -21,8 +21,11 @@ This is a fork of [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore)
    heard first, ours is dropped. Two bots on one channel then cost one reply.
 3. **Per-sender cooldown** (`bot cooldown <s>`, default 30 s), so one person
    spamming `test` cannot keep the bot transmitting.
-4. Settings persist and stock `/bot_cfg` files upgrade in place.
-5. A CI workflow that runs the bot's unit tests and builds repeater firmware
+4. **Custom trigger word** (`bot trigger <word>`), answered like `test`.
+5. **Repeat is off by default** on a fresh install, so the node is a bot only.
+   `set repeat on` makes it a repeater too.
+6. Settings persist and older `/bot_cfg` files upgrade in place.
+7. A CI workflow that runs the bot's unit tests and builds repeater firmware
    for Heltec V4 / V4 TFT / V3 and RAK4631; tags publish a release.
 
 ## Flashing (Heltec V4)
@@ -49,8 +52,8 @@ This is a fork of [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore)
 password <new admin password>         # change the default first
 set name <node name>
 set radio <freq>,<bw>,<sf>,<cr>      # your mesh's preset
-set repeat off                        # bot only; leave on to also repeat
 bot chan #<channel-name>              # hashtag channel, or: bot chan <32/64 hex key>
+bot trigger <word>                    # optional extra trigger, e.g. radiocheck
 bot name <reply name>                 # optional, 1-16 chars
 bot on
 bot                                   # status
@@ -60,14 +63,17 @@ For a hashtag channel the key is derived from the name exactly as the
 companion apps do (the first 16 bytes of SHA-256 of the name including `#`).
 For a private channel, copy the hex key from the app's channel share screen.
 
-`set repeat off` keeps the bot from also acting as a repeater. The bot still
-answers, because channel decryption happens whether or not the node forwards.
+Repeat starts **off** on a fresh install (an upgrade keeps your saved
+setting). `set repeat on` makes the node a repeater as well; `get repeat`
+shows the current state. The bot answers either way, because channel
+decryption happens whether or not the node forwards.
 
 ## Etiquette
 
 * Use a dedicated test channel, never a busy chat or public channel.
 * Only exact, whole-message triggers are answered (`test`, `ping`, `path`,
-  `t`, `p`, `m`, `mt`, `help`); `testing 123` and other bots' replies are not.
+  `t`, `p`, `m`, `mt`, `help`, and your `bot trigger` word); `testing 123`
+  and other bots' replies are not.
 * At most one reply every 5 s, one per sender per cooldown window, and none
   when another bot already answered.
 * Ask your local mesh group before putting a bot on a shared channel.

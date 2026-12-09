@@ -79,6 +79,13 @@ struct BotTest : public ::testing::Test {
     g_mock_millis = t;
   }
 
+  void expectSilentAfter(int already, std::initializer_list<const char*> msgs) {
+    for (const char* q : msgs) {
+      feed("Alice", q);
+      EXPECT_EQ(sends, already) << q;
+    }
+  }
+
   void expectSilent(std::initializer_list<const char*> msgs) {
     for (const char* q : msgs) {
       feed("Alice", q);
@@ -444,7 +451,7 @@ TEST_F(BotTest, CorruptRecordsFallBackToDefaults) {
   EXPECT_FALSE(bot.isEnabled());
   // bad version
   fs.files[BOT_CFG_FILE] = good;
-  fs.files[BOT_CFG_FILE][4] = 3;
+  fs.files[BOT_CFG_FILE][4] = 9;
   bot.load(&fs);
   EXPECT_FALSE(bot.isEnabled());
   // bad CRC
@@ -470,12 +477,12 @@ TEST_F(BotTest, CorruptRecordsFallBackToDefaults) {
 // ---------------------------------------------------------------- CLI
 
 TEST_F(BotTest, CliStatusOnOffNameAndChan) {
-  EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none), snr on, yield on, cooldown 30s, yielded 0, cooled 0");
+  EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none), trigger (none), snr on, yield on, cooldown 30s, yielded 0, cooled 0");
   EXPECT_EQ(cli("bot on"), "OK - bot on");
   EXPECT_EQ(cli("bot name TestBot"), "OK - name set");
   EXPECT_EQ(cli("bot chan #bottest"), "OK - chan h=" + expectedChanHash());
   EXPECT_EQ(cli("bot"), "bot: on, name TestBot, chan h=" + expectedChanHash() +
-                        ", snr on, yield on, cooldown 30s, yielded 0, cooled 0");
+                        ", trigger (none), snr on, yield on, cooldown 30s, yielded 0, cooled 0");
   EXPECT_EQ(cli("bot name"), "OK - name set");
   EXPECT_EQ(cli("bot chan off"), "OK - chan cleared");
   EXPECT_EQ(cli("bot off"), "OK - bot off");
@@ -501,9 +508,9 @@ TEST_F(BotTest, CliRejectsBothChanFormsAndBadValues) {
   EXPECT_EQ(cli("bot chan #"), "Err - chan name must be 1..15 chars");
   EXPECT_EQ(cli("bot chan 0123"), "Err - psk must be 32 or 64 hex digits");
   EXPECT_EQ(cli("bot name thisnameiswaytoolongtofit"), "Err - name must be 1..16 chars");
-  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|snr|yield|cooldown");
-  EXPECT_EQ(cli("bot stats"), "Err - usage: on|off|name|chan|snr|yield|cooldown");
-  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|snr|yield|cooldown");
+  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|snr|yield|cooldown");
+  EXPECT_EQ(cli("bot stats"), "Err - usage: on|off|name|chan|trigger|snr|yield|cooldown");
+  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|snr|yield|cooldown");
   EXPECT_EQ(cli("bot on junk"), "Err - usage: bot on|off");
 }
 
@@ -816,4 +823,77 @@ TEST_F(BotTest, OwnStyleRepliesAndChatterNeverTrigger) {
   bot.setOption(BOT_OPT_SNR, true);
   expectSilent({ "NodeName: @[Alice] 0h snr 10", "@[Alice] 3h", "snr", "testing", "multitest",
                  "Commands: ping, test" });
+}
+
+TEST_F(BotTest, CustomTriggerAnswersLikeTestAndIsCaseInsensitive) {
+  arm();
+  ASSERT_TRUE(bot.setTrigger("Radiocheck"));
+  EXPECT_STREQ(bot.getTrigger(), "radiocheck");
+  feed("Alice", "RADIOCHECK", 2, { 0x1A, 0x2B });
+  ASSERT_EQ(sends, 1);
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 1h\n1A2B");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test");               // built-ins still work
+  EXPECT_EQ(sends, 2);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  expectSilentAfter(2, { "radiocheck please", "radio", "xradiocheck" });
+  feed("Alice", "help");
+  EXPECT_EQ(sent_text, "Commands: ping, test, radiocheck");
+}
+
+TEST_F(BotTest, TriggerValidationAndCli) {
+  EXPECT_FALSE(bot.setTrigger("two words"));
+  EXPECT_FALSE(bot.setTrigger("waytoolongtriggerword"));
+  EXPECT_FALSE(bot.setTrigger("bad,comma"));
+  EXPECT_EQ(cli("bot trigger rc!"), "OK - trigger rc!");
+  EXPECT_EQ(cli("bot trigger"), "OK - trigger cleared");
+  EXPECT_EQ(bot.getTrigger()[0], 0);
+  EXPECT_EQ(cli("bot trigger Ping-Me"), "OK - trigger ping-me");
+  EXPECT_EQ(cli("bot trigger a b"), "Err - usage: bot trigger [<word>] (1..15 chars, no spaces)");
+  EXPECT_EQ(cli("bot trigger off"), "OK - trigger cleared");
+}
+
+TEST_F(BotTest, TriggerRoundTripsAndLongestStatusFits) {
+  bot.setEnabled(true);
+  bot.setName("ABCDEFGHIJKLMNOP");
+  ASSERT_TRUE(bot.setChannel(HEX16));
+  ASSERT_TRUE(bot.setTrigger("abcdefghijklmno"));
+  bot.setCooldown(3600);
+  flushSave();
+  ASSERT_EQ(fs.files[BOT_CFG_FILE].size(), (size_t)BOT_CFG_RECORD_BYTES);
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_STREQ(loaded.getTrigger(), "abcdefghijklmno");
+  EXPECT_EQ(loaded.getCooldown(), 3600);
+  std::string st = cli("bot");
+  EXPECT_LE(st.size(), (size_t)CLI_REPLY_MAX);
+  EXPECT_NE(st.find("trigger abcdefghijklmno"), std::string::npos) << st;
+}
+
+TEST_F(BotTest, V2RecordLoadsKeepsOptionsAndIsUpgraded) {
+  BotCfgRecordV2 v2;
+  memset(&v2, 0, sizeof(v2));
+  memcpy(v2.magic, BOT_CFG_MAGIC, 4);
+  v2.version = 2;
+  v2.enabled = 1;
+  v2.psk_len = 16;
+  uint8_t key[32]; uint8_t len, hash;
+  ASSERT_TRUE(parseChannelSpec(HEX16, key, &len, &hash));
+  memcpy(v2.psk, key, 32);
+  v2.opts = BOT_OPT_YIELD;
+  v2.cooldown_s = 90;
+  uint16_t crc = crc16_ccitt((const uint8_t*)&v2, sizeof(v2));
+  std::vector<uint8_t> file((const uint8_t*)&v2, (const uint8_t*)&v2 + sizeof(v2));
+  file.push_back((uint8_t)(crc & 0xFF));
+  file.push_back((uint8_t)(crc >> 8));
+  fs.files[BOT_CFG_FILE] = file;
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_TRUE(loaded.isEnabled());
+  EXPECT_EQ(loaded.getOptions(), BOT_OPT_YIELD);
+  EXPECT_EQ(loaded.getCooldown(), 90);
+  EXPECT_EQ(loaded.getTrigger()[0], 0);
+  g_mock_millis += LAZY_SAVE_DELAY_MS + 1;
+  loaded.loop(&fs);
+  EXPECT_EQ(fs.files[BOT_CFG_FILE].size(), (size_t)BOT_CFG_RECORD_BYTES);
 }

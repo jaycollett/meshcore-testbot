@@ -9,9 +9,10 @@
 
 #define BOT_CFG_FILE          "/bot_cfg"
 #define BOT_CFG_MAGIC         "BOTC"
-#define BOT_CFG_VERSION       2   // v1 records (no options) still load
+#define BOT_CFG_VERSION       3   // v1 and v2 records still load
 
 #define BOT_NAME_MAX          16   // reply name, NUL not included
+#define BOT_TRIGGER_MAX       15   // custom trigger word, NUL not included
 
 // One reply maximum per BOT_MIN_INTERVAL_MS; MyMesh owns the RNG that spaces
 // the actual transmission inside BOT_REPLY_DELAY_*.
@@ -60,7 +61,7 @@ struct BotCfgRecordV1 {
 static_assert(sizeof(BotCfgRecordV1) == BOT_CFG_V1_PAYLOAD_BYTES,
               "the v1 bot config record is frozen at 56 bytes");
 
-struct BotCfgRecord {
+struct BotCfgRecordV2 {
   char     magic[4];                //  0  "BOTC"
   uint8_t  version;                 //  4  2
   uint8_t  enabled;                 //  5
@@ -71,9 +72,26 @@ struct BotCfgRecord {
   uint8_t  reserved;                // 57  0
   uint16_t cooldown_s;              // 58  0..BOT_COOLDOWN_MAX_S
 };                                   // = 60 B
-#define BOT_CFG_PAYLOAD_BYTES 60
-#define BOT_CFG_RECORD_BYTES  62   // payload + 2 B CRC-16
+#define BOT_CFG_V2_PAYLOAD_BYTES 60
+#define BOT_CFG_V2_RECORD_BYTES  62
+static_assert(sizeof(BotCfgRecordV2) == BOT_CFG_V2_PAYLOAD_BYTES,
+              "the v2 bot config record is frozen at 60 bytes");
+
+struct BotCfgRecord {
+  char     magic[4];                //  0  "BOTC"
+  uint8_t  version;                 //  4  3
+  uint8_t  enabled;                 //  5
+  char     name[BOT_NAME_MAX + 1];  //  6  17 B
+  uint8_t  psk_len;                 // 23  0 (no channel), 16 or 32
+  uint8_t  psk[32];                 // 24  zero-padded
+  uint8_t  opts;                    // 56  BOT_OPT_* bits
+  uint8_t  reserved;                // 57  0
+  uint16_t cooldown_s;              // 58  0..BOT_COOLDOWN_MAX_S
+  char     trigger[BOT_TRIGGER_MAX + 1]; // 60  lowercase, "" = none
+};                                   // = 76 B
+#define BOT_CFG_PAYLOAD_BYTES 76
+#define BOT_CFG_RECORD_BYTES  78   // payload + 2 B CRC-16
 static_assert(sizeof(BotCfgRecord) == BOT_CFG_PAYLOAD_BYTES,
-              "the bot config record is frozen at 60 bytes");
+              "the bot config record is frozen at 76 bytes");
 
 #endif // _CHAT_BOT_CONFIG_H

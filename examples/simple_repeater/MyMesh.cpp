@@ -1214,6 +1214,12 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.interference_threshold = 0; // disabled
   _prefs.cad_enabled = 0;            // hardware CAD before TX (off by default; 'set cad on')
   _prefs.loop_detect = LOOP_DETECT_MINIMAL;
+  // Test bot builds start as a bot-only node: no forwarding until
+  // `set repeat on`. Only fresh installs get this; saved prefs win.
+#ifndef BOT_DEFAULT_REPEAT_OFF
+#define BOT_DEFAULT_REPEAT_OFF 1
+#endif
+  _prefs.disable_fwd = BOT_DEFAULT_REPEAT_OFF ? 1 : 0;
 
   // bridge defaults
   _prefs.bridge_enabled = 1;    // enabled

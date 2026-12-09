@@ -22,6 +22,7 @@ void ChatBot::resetToDefaults() {
   has_replied = false;
   opts = BOT_DEFAULT_OPTS;
   cooldown_s = BOT_DEFAULT_COOLDOWN_S;
+  memset(trigger, 0, sizeof(trigger));
   memset(&pending, 0, sizeof(pending));
   memset(recent, 0, sizeof(recent));
   yielded = 0;
@@ -78,6 +79,32 @@ void ChatBot::setCooldown(uint16_t seconds) {
   if (seconds == cooldown_s) return;
   cooldown_s = seconds;
   save_flag.markDirty();
+}
+
+// A trigger is one printable word: letters, digits and a few marks, no
+// spaces, stored lowercase because matching is case-insensitive.
+static bool validTrigger(const char* w) {
+  size_t n = strlen(w);
+  if (n < 1 || n > BOT_TRIGGER_MAX) return false;
+  for (const char* c = w; *c; c++) {
+    unsigned char ch = (unsigned char)*c;
+    if (!(isalnum(ch) || ch == '!' || ch == '?' || ch == '-' || ch == '_' || ch == '.' ||
+          ch == '#' || ch == '/')) return false;
+  }
+  return true;
+}
+
+bool ChatBot::setTrigger(const char* word) {
+  char next[BOT_TRIGGER_MAX + 1];
+  memset(next, 0, sizeof(next));
+  if (word != NULL && word[0] != 0) {
+    if (!validTrigger(word)) return false;
+    for (size_t i = 0; word[i]; i++) next[i] = (char)tolower((unsigned char)word[i]);
+  }
+  if (memcmp(next, trigger, sizeof(trigger)) == 0) return true;
+  memcpy(trigger, next, sizeof(trigger));
+  save_flag.markDirty();
+  return true;
 }
 
 // FNV-1a over the raw sender label. Collisions only cost a missed reply.
@@ -251,6 +278,7 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   text[end] = 0;
 
   BotReply kind = classify(text + start);
+  if (kind == BOT_NONE && trigger[0] && strcmp(text + start, trigger) == 0) kind = BOT_PATH;
   if (kind == BOT_NONE) return;
 
   const uint32_t who = senderHash(has_sender ? sender : "");
@@ -260,7 +288,8 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   char from[BOT_NAME_MAX + 1];
   sanitizeSender(sender, from);
   if (kind == BOT_HELP) {
-    snprintf(reply, sizeof(reply), "Commands: ping, test");
+    if (trigger[0]) snprintf(reply, sizeof(reply), "Commands: ping, test, %s", trigger);
+    else snprintf(reply, sizeof(reply), "Commands: ping, test");
   } else {
     const char* nm = name[0] ? name : (node_name && node_name[0] ? node_name : "bot");
     CliBuf buf(reply, sizeof(reply));
@@ -315,15 +344,21 @@ static size_t botReadRecord(File& f, uint8_t* raw /* >= BOT_CFG_RECORD_BYTES + 1
   size_t payload;
   uint8_t version;
   if (n == BOT_CFG_RECORD_BYTES) { payload = BOT_CFG_PAYLOAD_BYTES; version = BOT_CFG_VERSION; }
+  else if (n == BOT_CFG_V2_RECORD_BYTES) { payload = BOT_CFG_V2_PAYLOAD_BYTES; version = 2; }
   else if (n == BOT_CFG_V1_RECORD_BYTES) { payload = BOT_CFG_V1_PAYLOAD_BYTES; version = 1; }
   else return 0;   // short, long, or trailing bytes
   if (!botCommonValid(raw, version)) return 0;
   uint16_t crc;
   memcpy(&crc, raw + payload, sizeof(crc));
   if (crc != crc16_ccitt(raw, payload)) return 0;
+  if (version >= 2) {
+    const BotCfgRecordV2& rec = *(const BotCfgRecordV2*)raw;   // v3 shares the v2 prefix
+    if (rec.cooldown_s > BOT_COOLDOWN_MAX_S) return 0;
+  }
   if (version == BOT_CFG_VERSION) {
     const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
-    if (rec.cooldown_s > BOT_COOLDOWN_MAX_S) return 0;
+    if (memchr(rec.trigger, 0, sizeof(rec.trigger)) == NULL) return 0;
+    if (rec.trigger[0] && !validTrigger(rec.trigger)) return 0;
   }
   return payload;
 }
@@ -340,6 +375,7 @@ static bool botWriteFile(File& f, void* ctx) {
   memcpy(rec.psk, bot.getPsk(), sizeof(rec.psk));
   rec.opts = bot.getOptions();
   rec.cooldown_s = bot.getCooldown();
+  memcpy(rec.trigger, bot.getTrigger(), sizeof(rec.trigger));
   uint16_t crc = crc16_ccitt((const uint8_t*)&rec, sizeof(rec));
   return f.write((const uint8_t*)&rec, sizeof(rec)) == sizeof(rec)
       && f.write((const uint8_t*)&crc, sizeof(crc)) == sizeof(crc);
@@ -379,12 +415,16 @@ void ChatBot::load(FILESYSTEM* fs) {
   psk_len = common.psk_len;
   memcpy(psk, common.psk, sizeof(psk));
   if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
-  if (payload == BOT_CFG_PAYLOAD_BYTES) {
-    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+  if (payload >= BOT_CFG_V2_PAYLOAD_BYTES) {
+    const BotCfgRecordV2& rec = *(const BotCfgRecordV2*)raw;
     opts = rec.opts & (BOT_OPT_SNR | BOT_OPT_YIELD);
     cooldown_s = rec.cooldown_s;
+  }
+  if (payload == BOT_CFG_PAYLOAD_BYTES) {
+    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+    memcpy(trigger, rec.trigger, sizeof(trigger));
   } else {
-    save_flag.markDirty();   // upgrade a v1 record in place, keeping defaults for the new options
+    save_flag.markDirty();   // upgrade an older record in place; new fields keep defaults
   }
   if (src == PERSIST_LOAD_RECOVERED) save_flag.markDirty();
 }
@@ -404,8 +444,9 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     if (bot.getPskLen()) snprintf(chan, sizeof(chan), "h=%02X", bot.getChanHash());
     else strcpy(chan, "(none)");
     snprintf(reply, CLI_REPLY_MAX,
-             "bot: %s, name %s, chan %s, snr %s, yield %s, cooldown %us, yielded %lu, cooled %lu",
+             "bot: %s, name %s, chan %s, trigger %s, snr %s, yield %s, cooldown %us, yielded %lu, cooled %lu",
              bot.isEnabled() ? "on" : "off", nm, chan,
+             bot.getTrigger()[0] ? bot.getTrigger() : "(none)",
              bot.hasOption(BOT_OPT_SNR) ? "on" : "off", bot.hasOption(BOT_OPT_YIELD) ? "on" : "off",
              (unsigned)bot.getCooldown(), (unsigned long)bot.getYielded(),
              (unsigned long)bot.getCooled());
@@ -464,6 +505,18 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     const bool on = arg[1] == 'n';
     bot.setOption(is_snr ? BOT_OPT_SNR : BOT_OPT_YIELD, on);
     snprintf(reply, CLI_REPLY_MAX, "OK - %s %s", verb, on ? "on" : "off");
+  } else if (strcmp(verb, "trigger") == 0) {
+    char* arg = nextToken(&p);
+    const char* usage = "Err - usage: bot trigger [<word>] (1..15 chars, no spaces)";
+    if (!cliNoExtra(p, reply, usage)) return;
+    if (arg == NULL || strcmp(arg, "off") == 0) {
+      bot.setTrigger(NULL);
+      strcpy(reply, "OK - trigger cleared");
+    } else if (!bot.setTrigger(arg)) {
+      strcpy(reply, usage);
+    } else {
+      snprintf(reply, CLI_REPLY_MAX, "OK - trigger %s", bot.getTrigger());
+    }
   } else if (strcmp(verb, "cooldown") == 0) {
     char* arg = nextToken(&p);
     const char* usage = "Err - usage: bot cooldown <0..3600 s>";
@@ -478,6 +531,6 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     bot.setCooldown((uint16_t)v);
     snprintf(reply, CLI_REPLY_MAX, "OK - cooldown %us", v);
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|snr|yield|cooldown");
+    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|snr|yield|cooldown");
   }
 }

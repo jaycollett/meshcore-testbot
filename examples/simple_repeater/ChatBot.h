@@ -35,6 +35,7 @@ private:
   bool has_replied;         // a stamp of 0 is a valid time, so it needs its own flag
   uint8_t opts;             // BOT_OPT_* bits
   uint16_t cooldown_s;      // per-sender window, 0 = off
+  char trigger[BOT_TRIGGER_MAX + 1];   // extra word answered like "test", "" = none
 
   // One reply waits here for its jitter delay instead of going straight into
   // the outbound queue, so it can still be dropped if another bot answers the
@@ -91,6 +92,7 @@ public:
   void clearChannel();
   void setOption(uint8_t bit, bool on);
   void setCooldown(uint16_t seconds);
+  bool setTrigger(const char* word);   // NULL/"" clears; false = invalid word
 
   // Read-only accessors for the persistence writer and the status line.
   const char* getName() const { return name; }
@@ -100,6 +102,7 @@ public:
   uint8_t getOptions() const { return opts; }
   bool hasOption(uint8_t bit) const { return (opts & bit) != 0; }
   uint16_t getCooldown() const { return cooldown_s; }
+  const char* getTrigger() const { return trigger; }
   bool hasPending() const { return pending.active; }
   uint32_t pendingDueMs() const { return pending.due_ms; }
   uint32_t getYielded() const { return yielded; }
