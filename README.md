@@ -1,221 +1,138 @@
-> **Test bot fork.** This tree adds last-hop SNR, yield-to-other-bots and a
-> per-sender cooldown to the repeater's channel test bot. Flash and set one up
-> from the browser at https://jaycollett.github.io/meshcore-testbot/, or start
-> with [TESTBOT.md](./TESTBOT.md). Everything below is the upstream fork's README.
+# 📡 MeshCore Test Bot
 
-# MeshCore: Remote-Configurable Repeater Firmware
+**A MeshCore node that answers "test", with no phone, computer or internet needed.**
 
-This is a feature fork of [MeshCore](https://github.com/meshcore-dev/MeshCore).
-It tracks upstream `main` releases and adds repeater management, power,
-radio, fleet and update capabilities on top of stock firmware. The packet
-filter is one of them, not the fork's identity. Everything else (supported
-boards, clients, protocols, build system) is identical to upstream;
-see the
-[upstream README](https://github.com/meshcore-dev/MeshCore#readme) for the
-general project, hardware support, and getting-started guide.
+[![Test bot firmware](https://github.com/jaycollett/meshcore-testbot/actions/workflows/testbot.yml/badge.svg)](https://github.com/jaycollett/meshcore-testbot/actions/workflows/testbot.yml)
+[![Latest release](https://img.shields.io/github/v/release/jaycollett/meshcore-testbot?label=firmware)](https://github.com/jaycollett/meshcore-testbot/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./license.txt)
 
-## What this fork adds
+<p align="center">
+  <img src="docs/img/testbot-chat.svg" alt="Someone sends 'test' on the channel; the bot replies with hop count, signal and path" width="720">
+</p>
 
-### 📡 Packet filter
+<p align="center">
+  <a href="https://jaycollett.github.io/meshcore-testbot/"><b>🔌 Flash and set up from your browser</b></a> ·
+  <a href="https://github.com/jaycollett/meshcore-testbot/releases/latest">⬇️ Download firmware</a> ·
+  <a href="./TESTBOT.md">📖 Full guide</a>
+</p>
 
-A remote-configurable drop-rule engine for the `simple_repeater` firmware.
-Rules match on packet type, route type, region, hop count, channel, and
-(on decrypted payloads) channel identity and sender/text patterns. Rules are
-managed over the repeater CLI, locally via serial or **remotely over the mesh**
-by an authenticated admin. No rebuild, no physical access.
+---
 
-Independently of the rules, flood-route adverts can be rate-limited per
-originating node: each node's advert is forwarded at most once per window
-(up to 30 days), taming advert storms on busy channels while still relaying
-each node about once per window.
+## Why this exists
 
-→ Full guide, including the complete predicate reference and CLI commands:
-**[FILTER.md](./FILTER.md)**
+When you set up a new MeshCore node, the first question is always **"is anyone hearing me?"** Usually you post `test` in a channel and hope a person replies. At 2 AM, or on a quiet mesh, nobody does.
 
-### 🔋 Battery gate
+A **test bot** answers every time. Its reply tells you:
 
-A configurable low-battery cut-off: below a set voltage the repeater stops
-forwarding (but stays reachable and keeps advertising); when the battery
-recovers it resumes automatically. Debounce + hysteresis keep it from
-flapping, and the admin can check voltage and tune thresholds over the mesh.
+| You learn | From |
+|---|---|
+| ✅ Your message got out and reached the bot | that you got a reply at all |
+| 🔁 How many repeaters it went through | `2h` = two hops |
+| 🗺️ Which repeaters carried it | the path, e.g. `1A2B 5438` |
+| 📶 How strong the last hop was | `snr 6.5` (dB) |
 
-→ Full guide: **[BATTERY.md](./BATTERY.md)**
+Most MeshCore bots today are Python programs on a Raspberry Pi, with a radio attached and the whole thing kept running. This one **runs on the radio itself**. Flash a cheap board, give it power and an antenna, and leave it there.
 
-### ⚡ Power profile
+## How it works
 
-Three runtime knobs take an idle repeater from ~54 mA to ~4 mA: ESP32 light
-sleep (`powersaving`), the radio's receive duty cycle (`radio.rxps`) and the CPU
-clock (`cpu.freq`). All are persisted and revertible from the CLI. The
-duty-cycle levels are chosen so the datasheet's preamble-capture guarantee still
-holds, so the savings do not quietly turn into lost packets.
+```mermaid
+sequenceDiagram
+    participant You as 📱 You
+    participant R as 📡 Repeaters
+    participant Bot as 🤖 Test bot node
+    You->>R: "test" on the test channel
+    R->>Bot: relayed (path + hop count recorded)
+    Note over Bot: waits 1–3 s at random<br/>(drops its reply if another bot answers first)
+    Bot->>R: "@[You] 2h snr 6.5 / 1A2B 5438"
+    R->>You: reply arrives
+```
 
-Credit where it is due: `powersaving` is upstream MeshCore, and the RXPS
-duty-cycle subsystem is ported from **EasySkyMesh**
-([IoTThinks/MeshCore](https://github.com/IoTThinks/MeshCore),
-`PowerSaving-v18` + the SX1262 post-preamble-timer fix from `Dev-PS18`,
-PR #27 by Dom4n); this fork added the `cpu.freq` setting, the port and the
-guide.
+## Get started in 4 steps
 
-→ Full guide: **[POWER.md](./POWER.md)**
+> You need a Heltec V4 (V3 and V4 TFT work too), a USB data cable, and Chrome or Edge on a computer.
 
-### 📻 Second radio preset
+1. **Open the setup page:** **https://jaycollett.github.io/meshcore-testbot/**
+2. **Flash.** Pick your board and click *Flash firmware*.
+3. **Connect and fill in the form.** It asks for the node name, an admin password, the radio preset, your test channel and an optional trigger word.
+4. **Try it.** Send `test` on the channel from your own node and wait for the reply.
 
-One transceiver, two LoRa presets. The repeater keeps its normal preset as the
-protected home channel and visits a second preset for short windows, so it can
-repeat adverts and group flood traffic between two nearby networks, or simply
-listen to a second preset. Direct messages, ACKs, path returns and traces never
-cross, replies go back on the preset the request arrived on, and the existing
-packet filter applies to both. Off by default: with radio2 off the node behaves
-like stock firmware.
+That's it. The page talks to the board over USB in your browser, and your settings go only to your node.
 
-→ Full guide, including the policy recipes, CLI reference and tradeoffs:
-**[RADIO2.md](./RADIO2.md)**
+<details>
+<summary><b>Prefer the command line?</b></summary>
 
-### 📢 Ham mode (licensed amateur operators)
+Flash `heltec_v4_repeater-<version>-merged.bin` from [Releases](https://github.com/jaycollett/meshcore-testbot/releases/latest) with `esptool`, then over the serial console (115200 baud):
 
-For licensed operators who want more range on traffic anyone can read. With
-ham mode on, publicly readable traffic (the Public channel, the #hashtag
-channels you list, adverts, ACKs and traces) goes out at the power you set
-with `ham tx`, while encrypted traffic keeps using the normal `set tx` power.
-The node schedules a zero-hop callsign advert if it has not scheduled a local
-advert in the last 10 minutes. Actual air time depends on the radio and queue.
-Packets themselves are unchanged, so stock nodes and apps are unaffected.
-Off by default: with ham mode off the node behaves like stock firmware.
+```
+password <new admin password>
+set name <node name>
+set radio 910.525,62.5,7,5          # your mesh's preset
+bot chan #my-test-channel            # or: bot chan <32/64-hex private key>
+bot trigger radiocheck               # optional extra word
+bot on
+bot                                  # show status
+```
 
-Adapted from [NebraskaMesh/MeshCore-Ham](https://github.com/NebraskaMesh/MeshCore-Ham)
-by KF0WXX for the Nebraska Mesh community; see the Acknowledgements in HAM.md.
+See [TESTBOT.md](./TESTBOT.md) for every option.
+</details>
 
-→ Full guide, including the classification table, setup and the legal notes:
-**[HAM.md](./HAM.md)**
+## What it answers
 
-### 🕒 Mesh clock sync
+| Message (whole message, any case) | Reply |
+|---|---|
+| `test` · `path` · `t` · `p` · `m` · `mt` · *your trigger word* | `@[You] 2h snr 6.5` + the path |
+| `ping` | `@[You] snr 6.5` |
+| `help` | `Commands: ping, test` |
+| anything else, including `testing 123` | *(nothing)* |
 
-A repeater with no GPS, NTP, or battery-backed RTC can estimate UTC from signed
-adverts it hears. When enabled (`clock mesh on`), it waits for a batch of distinct
-sources to agree on the median before stepping the RTC; it is off by default.
-Advert timestamps earlier than the firmware build timestamp are rejected and
-never enter the batch. Public adverts are not a root of trust, so this is for
-plausible time on clockless nodes, not authoritative timekeeping.
+## Built to be a good neighbor
 
-→ Full guide: **[MESHCLOCK.md](./MESHCLOCK.md)**
+A bot on a shared channel spends everyone's airtime, so this one is careful:
 
-### 🛰️ Fleet management (remote CLI scripts)
+- 🤫 **Yields to other bots.** If another bot answers you first, this one stays quiet.
+- ⏱️ **Rate limited.** It sends at most one reply every 5 s, and each person gets one reply per 30 s (adjustable).
+- 🎯 **Exact matches only.** It never answers chatter, its own replies or other bots' replies.
+- 🚫 **Bot only by default.** A fresh install does not repeat traffic. Turn repeating on only if your mesh wants another repeater there.
+- 🔋 **Low-battery aware.** If you set up the battery cut-off, the bot goes silent when the battery runs low.
 
-Broadcast CLI jobs to a whole fleet of repeaters through one private keyed
-channel. Set once per repeater (`fleet chan set` + tags + `fleet on`), a group
-text message on that channel executes as a small script (deferred, and at
-most once per job key per boot) on every repeater whose tags the job targets.
-Every admin command works remotely: radio settings, filter rules, node names,
-reboots. Re-send jobs freely to catch nodes that were offline; duplicates are
-ignored automatically; tags address sub-fleets (by location, board type, or
-rollout stage) and `!ack` makes nodes answer in-channel.
+> Please ask your local mesh group before you put a bot on a shared channel, and use a channel meant for testing.
 
-The channel key is the credential: holding the PSK is equivalent to
-serial-console access on every member, so PSK hygiene is the whole security
-model. The feature supersedes the battery gate: fleet jobs run, and
-fleet-channel traffic relays, even while a low battery has suspended
-forwarding.
+## Settings at a glance
 
-→ Full guide, including recipes, the two-phase and scheduled-cutover
-patterns, and the security model: **[FLEET.md](./FLEET.md)**
+| Setting | Default | Change with |
+|---|---|---|
+| Bot on/off | off until set up | `bot on` / `bot off` |
+| Test channel | none | `bot chan #name` or `bot chan <hex key>` |
+| Extra trigger word | none | `bot trigger <word>` |
+| Reply name | node name | `bot name <name>` |
+| Signal (SNR) in replies | on | `bot snr on\|off` |
+| Yield to other bots | on | `bot yield on\|off` |
+| Per-person cooldown | 30 s | `bot cooldown <0–3600>` |
+| Also act as a repeater | off | `set repeat on\|off` |
 
-### 📶 MQTT observer
+All of these are also in the setup page's form, and settings survive a reboot.
 
-An optional firmware build that publishes the traffic a repeater hears to one
-or two MQTT brokers, turning the node into a live feed for map, coverage, and
-packet-analysis tools, no computer or companion app attached to it. It
-captures **before** the packet filter and battery gate, so it observes packets
-the node will not forward, and it uplinks its own adverts by default so the
-node appears in the feed. ESP32 boards only; two broker slots with
-Ed25519-signed JWT or username/password auth, TLS with a valid clock, and a
-bounded best-effort queue that rides out broker outages.
+## Supported boards
 
-→ Full guide, including the build targets, broker setup, CLI reference, and the
-message schema: **[MQTT_OBSERVER.md](./MQTT_OBSERVER.md)**
+| Board | Setup page | Firmware file |
+|---|---|---|
+| Heltec V4 | ✅ | `heltec_v4_repeater-*-merged.bin` |
+| Heltec V4 with TFT | ✅ | `heltec_v4_tft_repeater-*-merged.bin` |
+| Heltec V3 | ✅ | `Heltec_v3_repeater-*-merged.bin` |
+| RAK4631 (nRF52) | config only | `RAK_4631_repeater-*.uf2` (drag onto the USB drive) |
 
-### 📲 LoRa OTA
+## FAQ
 
-ESP32 repeaters are updated over the mesh with the
-**[MeshCoreRepeaterManager](https://github.com/jhuebert/MeshCoreRepeaterManager)** app, the supported
-way to run an update. It talks to a stock companion over Bluetooth or TCP,
-stages the image in the inactive A/B slot, verifies it before applying, and
-boots it only when you confirm. If the new image cannot start its radio, the
-repeater flips back on its own.
+**Is this companion firmware?** No. It's repeater firmware with the bot built in, which is why it runs on its own. Keep your phone's companion node as it is and flash a second board for the bot.
 
-Boards without a dual app partition and non-ESP32 builds report the feature
-unsupported. The `ota status`, `ota abort` and `ota rollback` CLI commands are
-for diagnostics.
+**Why is the SNR only the "last hop"?** The bot can only measure the radio it heard directly. For a direct message (`0h`) that's you. Otherwise it's the last repeater on the path.
 
-→ Full guide: **[OTA.md](./OTA.md)**
+**Hashtag or private channel?** Both work. Hashtag channel keys come from the name. For a private channel, copy the hex key from the MeshCore app's channel share screen.
 
-> **Partition change:** the 28 ESP32 repeaters still using `default.csv`, and
-> the other roles on those boards, need a full erase and merged reflash for OTA
-> headroom: 20 move to `min_spiffs.csv`, 8 16 MB boards to `default_16MB.csv`.
-> See [OTA.md](./OTA.md#action-required-esp32-repeater-partition-change) for the
-> affected targets and the backup procedure.
+**Can I change it remotely?** Yes. Log in to the node as an admin from the MeshCore app and use the same `bot ...` commands.
 
-### 🌐 Online OTA (observer builds)
+## Credits
 
-Observer repeaters can update straight from a GitHub release over WiFi. Set
-the version and the expected SHA-256 with `ota fetch ver` and `ota fetch sha`,
-then `ota fetch start` downloads the board's image in the background; `ota
-status` shows progress and `ota apply` reboots into the verified image. No
-manifest, GitHub API call or phone is needed, and the usual SHA-256 gate and
-rollback still apply.
+Built on [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore), whose repeater firmware introduced the on-radio chat bot ([BOT.md](./BOT.md)), and on [MeshCore](https://github.com/meshcore-dev/MeshCore) itself. This project adds the SNR reply, yield-to-other-bots, per-person cooldown, custom trigger word, bot-only default and the browser setup page. The fork's other repeater features are described in [FORK_FEATURES.md](./FORK_FEATURES.md).
 
-→ Full guide: **[ONLINE_OTA.md](./ONLINE_OTA.md)**
-
-### 🤖 Chat bot
-
-An opt-in responder that answers `test`/`ping`/`help` chatter on one keyed
-channel with the sender tagged and the path it arrived on, no companion, no
-internet, no contact table. **Most meshes do not need a bot:** every reply costs
-airtime for everyone, so enable it only with a reason, and then give it its own
-channel with no other bots on it. Off by default; no rebuild needed.
-
-→ Full guide: **[BOT.md](./BOT.md)**
-
-## Why run this instead of stock repeater firmware?
-
-Stock repeaters forward everything they hear, until the battery dies. This
-fork is for operators who want policy and resilience at the node:
-
-- **Shared / community nodes**: mute noisy senders or channels that eat your
-  airtime, without asking anyone to change their setup.
-- **OpenHop-style policy, nothing extra to run**: the rule engine is modelled
-  after the policy filters in [OpenHop](https://github.com/openhop-dev) and
-  lives entirely in the repeater firmware, so you get about the same
-  functionality with just the node itself, no computer, companion app, or
-  other hardware needed.
-- **Solar / off-grid sites**: the node goes quiet *while it can still answer
-  you*, instead of disappearing dark, and wakes itself when there's sun again.
-- **Fleet operators**: run several repeaters (a region, a club's network, a
-  set of towers) and push settings to all of them with one broadcast message
-  instead of one admin session each: radio preset cutovers, advert hygiene,
-  filter policy, rollouts and rollbacks.
-- **Licensed amateur operators**: send publicly readable traffic at amateur
-  power while encrypted traffic stays at unlicensed power, with the callsign
-  included in adverts on a 10-minute ID timer.
-
-## Getting the firmware
-
-Prebuilt binaries for all supported boards are on the
-[Releases page](https://github.com/jhuebert/MeshCore/releases), except the
-STM32WLE5 boards (wio-e5, wio-e5-mini, the wio-e5 bridge, RAK3172 and Tiny
-Relay), which no longer fit the fork's repeater firmware and ship no build.
-Two channels:
-
-| Channel | Branch | Based on | Tags |
-|---|---|---|---|
-| dev | `repeater-filter` | `repeater-filter-stable` (fork work, lands on stable) | `v*-dev.N` |
-| stable | `repeater-filter-stable` | upstream `main` releases | `v*` |
-
-Flash as you would stock firmware, then follow
-[FILTER.md](./FILTER.md) to set your first rules over the CLI,
-[FLEET.md](./FLEET.md) if you are running a fleet,
-[POWER.md](./POWER.md) if the node runs on solar or battery,
-[RADIO2.md](./RADIO2.md) if it should listen on a second preset,
-[HAM.md](./HAM.md) if you are a licensed operator using dual TX power,
-[MQTT_OBSERVER.md](./MQTT_OBSERVER.md) if you flashed an observer build, or
-[ONLINE_OTA.md](./ONLINE_OTA.md) to update one over WiFi.
-Observer builds ship in the same releases as the plain repeater firmware.
+MIT licensed, like MeshCore.
