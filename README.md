@@ -124,6 +124,42 @@ A bot on a shared channel spends everyone's airtime, so this one is careful:
 
 All of these are also in the setup page's form, and settings survive a reboot.
 
+## Using the command line
+
+The setup page is the easy way, but every setting is also a short text command. There are two ways to type them.
+
+**Over USB.** Plug the board in and open a serial terminal at 115200 baud. The MeshCore web flasher has a console, or use any terminal program (`screen`, PuTTY, the Arduino serial monitor). Close the setup page first, since only one program can use the port. Type a command and press Enter.
+
+**Over the air.** In the MeshCore app, find the bot node in your contacts, log in with its admin password and open its command line. This works from anywhere your radio can reach the node, so you never have to climb up to it. Change the default password first with `password <new password>`.
+
+Then type commands exactly as shown in the table above. A typical first setup:
+
+```
+set name TestBot          give the node a name
+bot chan #mytest          answer on this hashtag channel
+bot on                    start answering
+```
+
+See what is set, then change one thing at a time:
+
+```
+bot                       show the main settings
+bot opts                  show distance, screen and units
+bot stats                 tests answered and other counters
+
+bot trigger hello         also answer the word "hello"
+bot trigger off           remove the extra word
+bot layout compact        one message instead of two
+bot heard off             stop listing every route
+bot units km              distance in kilometres
+bot screen off            go back to the normal screen
+bot cooldown 60           one reply per person per minute
+```
+
+Every command answers with `OK - ...` or with `Err - usage: ...` showing the right form. `on|off` in the table means type one of the two, for example `bot snr off`. Changes take effect at once and are saved, so there is no need to reboot. For distance, also give the node its location with `set lat 40.12` and `set lon -100.12` (the node shares that location in its announcements).
+
+The full list with every detail is in [BOT.md](./BOT.md).
+
 ## Supported boards
 
 | Board | Setup page | Firmware file |
