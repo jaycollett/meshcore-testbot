@@ -181,7 +181,9 @@ void ChatBot::formatDistance(char* out, size_t cap) const {
   for (int i = 1; i < n; i++) metres += geoDistanceM(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
   char num[16];
   geoFormatDistance(num, sizeof(num), metres, (opts2 & BOT_OPT2_KM) != 0);
-  snprintf(out, cap, "%s%s", complete ? "" : "~", num);   // ~ = some points unknown
+  // With a point missing (usually the sender), the known stretch is the least
+  // the path can be, never an estimate of the whole: say "at least".
+  snprintf(out, cap, "%s%s", num, complete ? "" : "+");
 }
 
 // ---------------------------------------------------------------- display

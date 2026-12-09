@@ -180,7 +180,7 @@ The full list with every detail is in [BOT.md](./BOT.md).
 
 **Is this companion firmware?** No. It's repeater firmware with the bot built in, which is why it runs on its own. Keep your phone's companion node as it is and flash a second board for the bot.
 
-**How does it know the distance?** From locations in announcements: the sender's, each repeater's and the bot's own (set it on the setup page under Advanced, or with `set lat` and `set lon`). The summary then ends with the path length, for example `| 12.3mi`. A leading `~` means some points had no location, and nothing is added when fewer than two are known. It adds a few characters to a message the bot sends anyway.
+**How does it know the distance?** From locations in announcements: the sender's, each repeater's and the bot's own (set it on the setup page under Advanced, or with `set lat` and `set lon`). The summary then ends with the path length, for example `| 12.3mi`. A trailing `+`, as in `12.3mi+`, means "at least": some point, usually the person testing, had no known location, so only the known stretch is counted. Nothing is added when fewer than two points are known. It adds a few characters to a message the bot sends anyway.
 
 **What does the screen show?** On boards with a display: the number of tests answered since power-up and in total, plus the last three (who, hops, signal, how long ago). The screen lights for 20 seconds when a test is answered. Press the button while it is lit to see the last test hop by hop; press again to go back.
 

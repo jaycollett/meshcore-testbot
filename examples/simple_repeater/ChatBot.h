@@ -104,7 +104,7 @@ private:
   // idx 0 = sender, 1..hops = repeaters, hops+1 = this node.
   struct RoutePoint { uint8_t idx; int32_t lat, lon; };
   int collectRoute(RoutePoint pts[MAX_PATH_SIZE + 2], bool* complete) const;
-  // "~12.3mi" into out ("" when fewer than two points are known)
+  // "12.3mi", or "12.3mi+" (at least) when a point is unknown, into out ("" when fewer than two points are known)
   void formatDistance(char* out, size_t cap) const;
 
   // display: counters and the last few answered tests

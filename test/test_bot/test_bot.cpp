@@ -1252,12 +1252,12 @@ TEST_F(GeoBotTest, UnknownSenderOrHopGivesApproximateDistance) {
   armGeo();
   EXPECT_EQ(cli("bot units km"), "OK - units km");
   feed("Alice", "test", 2, { 0x1A, 0x2B });
-  EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 1 hop | ~11.9km");
+  EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 1 hop | 11.9km+");
   EXPECT_EQ(cli("bot units mi"), "OK - units mi");
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   bot.onLocatedAdvert("Alice", S_LAT, S_LON);
   feed("Alice", "test", 2, { 0x1A, 0x2B, 0x99, 0x99 });
-  EXPECT_EQ(all_sent[2].first, "NodeName: @[Alice] | 2 hops | ~14.8mi");
+  EXPECT_EQ(all_sent[2].first, "NodeName: @[Alice] | 2 hops | 14.8mi+");
 }
 
 TEST_F(GeoBotTest, NothingAddedWithFewerThanTwoPointsOrWhenOff) {
