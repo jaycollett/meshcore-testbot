@@ -1,129 +1,145 @@
-## About MeshCore
+# 📡 MeshCore Test Bot
 
-MeshCore is a lightweight, portable C++ library that enables multi-hop packet routing for embedded projects using LoRa and other packet radios. It is designed for developers who want to create resilient, decentralized communication networks that work without the internet.
+**A MeshCore node that answers "test", with no phone, computer or internet needed.**
 
-## 🔍 What is MeshCore?
+[![Test bot firmware](https://github.com/jaycollett/meshcore-testbot/actions/workflows/testbot.yml/badge.svg)](https://github.com/jaycollett/meshcore-testbot/actions/workflows/testbot.yml)
+[![Latest release](https://img.shields.io/github/v/release/jaycollett/meshcore-testbot?label=firmware)](https://github.com/jaycollett/meshcore-testbot/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./license.txt)
 
-MeshCore now supports a range of LoRa devices, allowing for easy flashing without the need to compile firmware manually. Users can flash a pre-built binary using tools like Adafruit ESPTool and interact with the network through a serial console.
-MeshCore provides the ability to create wireless mesh networks, similar to Meshtastic and Reticulum but with a focus on lightweight multi-hop packet routing for embedded projects. Unlike Meshtastic, which is tailored for casual LoRa communication, or Reticulum, which offers advanced networking, MeshCore balances simplicity with scalability, making it ideal for custom embedded solutions, where devices (nodes) can communicate over long distances by relaying messages through intermediate nodes. This is especially useful in off-grid, emergency, or tactical situations where traditional communication infrastructure is unavailable.
+<p align="center">
+  <img src="docs/img/testbot-chat.svg" alt="Someone sends 'test' on the channel; the bot replies with hop count, signal, the repeaters by name, and every route it heard" width="760">
+</p>
 
-## ⚡ Key Features
+<p align="center">
+  <a href="https://jaycollett.github.io/meshcore-testbot/"><b>🔌 Flash and set up from your browser</b></a> ·
+  <a href="https://github.com/jaycollett/meshcore-testbot/releases/latest">⬇️ Download firmware</a> ·
+  <a href="./TESTBOT.md">📖 Full guide</a>
+</p>
 
-* Multi-Hop Packet Routing
-  * Devices can forward messages across multiple nodes, extending range beyond a single radio's reach.
-  * Supports up to a configurable number of hops to balance network efficiency and prevent excessive traffic.
-  * Nodes use fixed roles where "Companion" nodes are not repeating messages at all to prevent adverse routing paths from being used.
-* Supports LoRa Radios – Works with Heltec, RAK Wireless, and other LoRa-based hardware.
-* Decentralized & Resilient – No central server or internet required; the network is self-healing.
-* Low Power Consumption – Ideal for battery-powered or solar-powered devices.
-* Simple to Deploy – Pre-built example applications make it easy to get started.
+---
 
-## 🎯 What Can You Use MeshCore For?
+## Why this exists
 
-* Off-Grid Communication: Stay connected even in remote areas.
-* Emergency Response & Disaster Recovery: Set up instant networks where infrastructure is down.
-* Outdoor Activities: Hiking, camping, and adventure racing communication.
-* Tactical & Security Applications: Military, law enforcement, and private security use cases.
-* IoT & Sensor Networks: Collect data from remote sensors and relay it back to a central location.
+When you set up a new MeshCore node, the first question is always **"is anyone hearing me?"** Usually you post `test` in a channel and hope a person replies. At 2 AM, or on a quiet mesh, nobody does.
 
-## 🚀 How to Get Started
+A **test bot** answers every time. Its reply tells you:
 
-- Watch the [MeshCore QuickStart Playlist](https://www.youtube.com/watch?v=iaFltojJrAc&list=PLshzThxhw4O4WU_iZo3NmNZOv6KMrUuF9) by The Comms Channel
-- Watch the [MeshCore Technical Presentation](https://www.youtube.com/watch?v=OwmkVkZQTf4) by Liam Cottle.
-- Read through our [Frequently Asked Questions](./docs/faq.md) and [Documentation](https://docs.meshcore.io).
-- Flash the MeshCore firmware on a supported device.
-- Connect with a supported client.
+| You learn | From |
+|---|---|
+| ✅ Your message got out and reached the bot | that you got a reply at all |
+| 🔁 How many repeaters it went through | `2h` = two hops |
+| 🗺️ Which repeaters carried it, **by name** | `Downtown > Ridge Top` |
+| 📶 How strong the last hop was | `snr 6.5` (dB) |
+| 🕸️ **Every route** your test took, not just the first | `heard 2x: Ridge Top 6.5, Hospital -2` |
 
-For developers:
+Most MeshCore bots today are Python programs on a Raspberry Pi, with a radio attached and the whole thing kept running. This one **runs on the radio itself**. Flash a cheap board, give it power and an antenna, and leave it there.
 
-- Install [PlatformIO](https://docs.platformio.org) in [Visual Studio Code](https://code.visualstudio.com).
-- Clone and open the MeshCore repository in Visual Studio Code.
-- For the LilyGO T3 STM32, see the [board build and flashing guide](./variants/lilygo_t3_stm32/README.md).
-- See the example applications you can modify and run:
-  - [Companion Radio](./examples/companion_radio) - For use with an external chat app, over BLE, USB or Wi-Fi.
-  - [KISS Modem](./examples/kiss_modem) - Serial KISS protocol bridge for host applications. ([protocol docs](./docs/kiss_modem_protocol.md))
-  - [Simple Repeater](./examples/simple_repeater) - Extends network coverage by relaying messages.
-  - [Simple Room Server](./examples/simple_room_server) - A simple BBS server for shared Posts.
-  - [Simple Secure Chat](./examples/simple_secure_chat) - Secure terminal based text communication between devices.
-  - [Simple Sensor](./examples/simple_sensor) - Remote sensor node with telemetry and alerting.
+It also shows things other bots can't. A test usually reaches the bot by several routes at once. The mesh normally throws the extra copies away, but this bot **counts them first** and reports each route. You see how much redundancy you really have, not just one lucky path. And because it learns repeater names from their announcements, the path reads like `Downtown > Ridge Top` instead of `1A2B 5438`.
 
-The Simple Secure Chat example can be interacted with through the Serial Monitor in Visual Studio Code, or with a Serial USB Terminal on Android.
+## How it works
 
-## ⚡️ MeshCore Flasher
-
-We have prebuilt firmware ready to flash on supported devices.
-
-- Launch https://meshcore.io/flasher
-- Select a supported device
-- Flash one of the firmware types:
-  - Companion, Repeater or Room Server
-- Once flashing is complete, you can connect with one of the MeshCore clients below.
-
-## 📱 MeshCore Clients
-
-**Companion Firmware**
-
-The companion firmware can be connected to via BLE, USB or Wi-Fi depending on the firmware type you flashed.
-
-- Web: https://app.meshcore.nz
-- Android: https://play.google.com/store/apps/details?id=com.liamcottle.meshcore.android
-- iOS: https://apps.apple.com/us/app/meshcore/id6742354151?platform=iphone
-- NodeJS: https://github.com/liamcottle/meshcore.js
-- Python: https://github.com/fdlamotte/meshcore-cli
-
-**Repeater and Room Server Firmware**
-
-The repeater and room server firmware can be set up via USB in the web config tool.
-
-- https://config.meshcore.io
-
-They can also be managed via LoRa in the mobile app by using the Remote Management feature.
-
-## 🛠 Hardware Compatibility
-
-MeshCore is designed for devices listed in the [MeshCore Flasher](https://meshcore.io/flasher)
-
-## 📜 License
-
-MeshCore is open-source software released under the MIT License. You are free to use, modify, and distribute it for personal and commercial projects.
-
-## Contributing
-
-Please submit PR's using 'dev' as the base branch!
-For minor changes just submit your PR and we'll try to review it, but for anything more 'impactful' please open an Issue first and start a discussion. It is better to sound out what it is you want to achieve first, and try to come to a consensus on what the best approach is, especially when it impacts the structure or architecture of this codebase.
-
-Here are some general principles you should try to adhere to:
-* Keep it simple. Please, don't think like a high-level lang programmer. Think embedded, and keep code concise, without any unnecessary layers.
-* No dynamic memory allocation, except during setup/begin functions.
-* Use the same brace and indenting style that's in the core source modules. (A .clang-format is probably going to be added soon, but please do NOT retroactively re-format existing code. This just creates unnecessary diffs that make finding problems harder)
-
-Help us prioritize! Please react with thumbs-up to issues/PRs you care about most. We look at reaction counts when planning work.
-
-### Running unit tests
-
-To run unit tests, run the following command:
-
-```bash
-pio test --environment native --verbose
+```mermaid
+sequenceDiagram
+    participant You as 📱 You
+    participant R as 📡 Repeaters
+    participant Bot as 🤖 Test bot node
+    You->>R: "test" on the test channel
+    R->>Bot: relayed (path + hop count recorded)
+    R-->>Bot: more copies via other routes (counted, not discarded)
+    Note over Bot: waits 1–3 s at random<br/>(drops its reply if another bot answers first)
+    Bot->>R: "@[You] 2h snr 6.5 / Downtown > Ridge Top / heard 2x ..."
+    R->>You: reply arrives
 ```
 
-## Road-Map / To-Do
+## Get started in 4 steps
 
-There are a number of fairly major features in the pipeline, with no particular time-frames attached yet. In very rough chronological order:
-- [X] Companion radio: UI redesign
-- [X] Repeater + Room Server: add ACL's (like Sensor Node has)
-- [X] Standardise Bridge mode for repeaters
-- [ ] Repeater/Bridge: Standardise the Transport Codes for zoning/filtering
-- [X] Core + Repeater: enhanced zero-hop neighbour discovery
-- [ ] Core: round-trip manual path support
-- [ ] Companion + Apps: support for multiple sub-meshes (and 'off-grid' client repeat mode)
-- [ ] Core + Apps: support for LZW message compression
-- [ ] Core: dynamic CR (Coding Rate) for weak vs strong hops
-- [ ] Core: new framework for hosting multiple virtual nodes on one physical device
-- [ ] V2 protocol spec: discussion and consensus around V2 packet protocol, including path hashes, new encryption specs, etc
+> You need a Heltec V4 (V3 and V4 TFT work too), a USB data cable, and Chrome or Edge on a computer.
 
-## 📞 Get Support
+1. **Open the setup page:** **https://jaycollett.github.io/meshcore-testbot/**
+2. **Flash.** Pick your board and click *Flash firmware*.
+3. **Connect and fill in the form.** It asks for the node name, an admin password, the radio preset, your test channel and an optional trigger word.
+4. **Try it.** Send `test` on the channel from your own node and wait for the reply.
 
-- Report bugs and request features on the [GitHub Issues](https://github.com/meshcore-dev/meshcore/issues) page.
-- Find additional guides and components on [my site](https://buymeacoffee.com/ripplebiz).
-- Join [MeshCore Discord](https://meshcore.gg) to chat with the developers and get help from the community.
+That's it. The page talks to the board over USB in your browser, and your settings go only to your node.
+
+<details>
+<summary><b>Prefer the command line?</b></summary>
+
+Flash `heltec_v4_repeater-<version>-merged.bin` from [Releases](https://github.com/jaycollett/meshcore-testbot/releases/latest) with `esptool`, then over the serial console (115200 baud):
+
+```
+password <new admin password>
+set name <node name>
+set radio 910.525,62.5,7,5          # your mesh's preset
+bot chan #my-test-channel            # or: bot chan <32/64-hex private key>
+bot trigger radiocheck               # optional extra word
+bot on
+bot                                  # show status
+```
+
+See [TESTBOT.md](./TESTBOT.md) for every option.
+</details>
+
+## What it answers
+
+| Message (whole message, any case) | Reply |
+|---|---|
+| `test` · `path` · `t` · `p` · `m` · `mt` · *your trigger word* | `@[You] 2h snr 6.5` + the path + every route heard |
+| `ping` | `@[You] snr 6.5` + every route heard |
+| `help` | `Commands: ping, test` |
+| anything else, including `testing 123` | *(nothing)* |
+
+## Built to be a good neighbor
+
+A bot on a shared channel spends everyone's airtime, so this one is careful:
+
+- 🤫 **Yields to other bots.** If another bot answers you first, this one stays quiet.
+- ⏱️ **Rate limited.** It sends at most one reply every 5 s, and each person gets one reply per 30 s (adjustable).
+- 🎯 **Exact matches only.** It never answers chatter, its own replies or other bots' replies.
+- 🚫 **Quiet, bot-only default.** A fresh install neither repeats traffic nor sends the 2-minute local announcements. It still announces itself across the mesh every couple of days so it shows up on maps. Turn repeating on only if your mesh wants another repeater there.
+
+> Please ask your local mesh group before you put a bot on a shared channel, and use a channel meant for testing.
+
+## Settings at a glance
+
+| Setting | Default | Change with |
+|---|---|---|
+| Bot on/off | off until set up | `bot on` / `bot off` |
+| Test channel | none | `bot chan #name` or `bot chan <hex key>` |
+| Extra trigger word | none | `bot trigger <word>` |
+| Reply name | node name | `bot name <name>` |
+| Signal (SNR) in replies | on | `bot snr on\|off` |
+| List every route ("heard via") | on | `bot heard on\|off` |
+| Repeater names instead of hex | on | `bot names on\|off` |
+| Yield to other bots | on | `bot yield on\|off` |
+| Per-person cooldown | 30 s | `bot cooldown <0–3600>` |
+| Also act as a repeater | off | `set repeat on\|off` |
+
+All of these are also in the setup page's form, and settings survive a reboot.
+
+## Supported boards
+
+| Board | Setup page | Firmware file |
+|---|---|---|
+| Heltec V4 | ✅ | `heltec_v4_repeater-*-merged.bin` |
+| Heltec V4 with TFT | ✅ | `heltec_v4_tft_repeater-*-merged.bin` |
+| Heltec V3 | ✅ | `Heltec_v3_repeater-*-merged.bin` |
+| RAK4631 (nRF52) | config only | `RAK_4631_repeater-*.uf2` (drag onto the USB drive) |
+
+## FAQ
+
+**Is this companion firmware?** No. It's repeater firmware with the bot built in, which is why it runs on its own. Keep your phone's companion node as it is and flash a second board for the bot.
+
+**Why is the SNR only the "last hop"?** The bot can only measure the radio it heard directly. For a direct message (`0h`) that's you. Otherwise it's the last repeater on the path.
+
+**Why are some hops still hex codes?** Names come from repeater announcements (adverts). Many repeaters only announce across the mesh every 12 to 48 hours, so names fill in over the first day. They're saved, so they survive a reboot. A hop stays hex when two known repeaters share the same short code, because then the bot can't tell them apart.
+
+**Hashtag or private channel?** Both work. Hashtag channel keys come from the name. For a private channel, copy the hex key from the MeshCore app's channel share screen.
+
+**Can I change it remotely?** Yes. Log in to the node as an admin from the MeshCore app and use the same `bot ...` commands.
+
+## Credits
+
+Built on stock [MeshCore](https://github.com/meshcore-dev/MeshCore) repeater firmware, so it stays close to upstream and easy to update. The on-radio chat bot itself began in [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore) ([BOT.md](./BOT.md)). This project adds "heard via" route reports, repeater names, the SNR reply, yield-to-other-bots, per-person cooldown, custom trigger word, a quiet bot-only default and the browser setup page.
+
+MIT licensed, like MeshCore.

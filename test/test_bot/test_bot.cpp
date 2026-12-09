@@ -1,0 +1,1072 @@
+// Native tests for the chat bot (ChatBot). Reach the feature through the same
+// entry points MyMesh uses: onGroupData(), appendChannelByHash(), botCLI(), and
+// load()/loop() for persistence.
+
+#include <gtest/gtest.h>
+
+#include <Arduino.h>        // g_mock_millis (NativeShim.h is force-included)
+#include <initializer_list>
+#include <string.h>
+#include <string>
+#include <vector>
+#include <algorithm>
+
+#include "ChatBot.h"
+#include "CliUtil.h"
+#include "KeyedChannel.h"
+#include <helpers/TxtDataHelpers.h>   // TXT_TYPE_PLAIN
+#include "../bot_support/CliReplyHelper.h"
+
+static const char* HEX16 = "0123456789ABCDEF0123456789ABCDEF";
+
+static std::string expectedChanHash() {
+  uint8_t secret[16], hash;
+  deriveChannelKey("#bottest", secret, &hash);
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%02X", hash);
+  return std::string(buf);
+}
+
+struct BotTest : public ::testing::Test {
+  NativeFS fs;
+  ChatBot bot;
+
+  int sends = 0;
+  std::string sent_text;
+  std::vector<uint8_t> sent_secret;
+  uint8_t sent_hash = 0, sent_profile = 0;
+  uint32_t sent_delay = 0;
+  uint32_t jitter_ms = 1500;
+  bool fail_send = false;
+
+  static bool sendFn(void* ctx, const uint8_t* secret, uint8_t hash, uint8_t profile,
+                     uint32_t delay, const char* text, size_t len) {
+    BotTest* self = (BotTest*)ctx;
+    self->sends++;
+    if (self->fail_send) return false;
+    self->sent_secret.assign(secret, secret + 32);
+    self->sent_hash = hash;
+    self->sent_profile = profile;
+    self->sent_delay = delay;
+    self->sent_text.assign(text, len);
+    return true;
+  }
+
+  static uint32_t jitterFn(void* ctx) { return ((BotTest*)ctx)->jitter_ms; }
+
+  void SetUp() override {
+    g_mock_millis = 1000;
+    bot.begin(&fs, this, sendFn, jitterFn);
+  }
+  void TearDown() override { g_mock_millis = 0; }
+
+  // The original suite pins the stock behaviour: no SNR suffix and no
+  // per-sender cooldown. The fork options have their own tests below.
+  void arm(const char* hex = HEX16) {
+    ASSERT_TRUE(bot.setChannel(hex));
+    bot.setEnabled(true);
+    bot.setOption(BOT_OPT_SNR, false);
+    bot.setOption(BOT_OPT_HEARD, false);
+    bot.setOption(BOT_OPT_NAMES, false);
+    bot.setCooldown(0);
+  }
+
+  // Replies wait for their jitter delay inside the bot. Deliver a pending one
+  // now without moving the test clock, so the rate-gate arithmetic of the
+  // original tests is unchanged.
+  void deliver() {
+    if (!bot.hasPending()) return;
+    uint32_t t = g_mock_millis;
+    g_mock_millis = bot.pendingDueMs();
+    bot.tick();
+    g_mock_millis = t;
+  }
+
+  void expectSilentAfter(int already, std::initializer_list<const char*> msgs) {
+    for (const char* q : msgs) {
+      feed("Alice", q);
+      EXPECT_EQ(sends, already) << q;
+    }
+  }
+
+  void expectSilent(std::initializer_list<const char*> msgs) {
+    for (const char* q : msgs) {
+      feed("Alice", q);
+      EXPECT_EQ(sends, 0) << q;
+    }
+  }
+
+  // Feed one decrypted group text. `path` is raw path bytes; hash_size groups
+  // them into hops the way the sender's Path Hash Size setting does.
+  void feed(const char* sender, const char* text, uint8_t hash_size = 2,
+            const std::vector<uint8_t>& path = {}, uint8_t profile = 0) {
+    feedRaw(sender, text, hash_size, path, profile);
+    deliver();
+  }
+
+  int8_t snr_q = 0;   // SNR * 4 stamped on the next fed packet
+
+  void feedRaw(const char* sender, const char* text, uint8_t hash_size = 2,
+               const std::vector<uint8_t>& path = {}, uint8_t profile = 0) {
+    uint8_t data[256];
+    memset(data, 0, sizeof(data));
+    uint32_t ts = 12345;
+    memcpy(data, &ts, 4);
+    data[4] = TXT_TYPE_PLAIN;
+    std::string body = std::string(sender) + ": " + text;
+    memcpy(data + 5, body.c_str(), body.size() + 1);
+
+    mesh::Packet pkt;
+    pkt.setPathHashSizeAndCount(hash_size, (uint8_t)(path.size() / hash_size));
+    if (!path.empty()) memcpy(pkt.path, path.data(), path.size());
+    (void)profile;   // stock MeshCore: single radio profile
+    pkt._snr = snr_q;
+
+    // On-air identity for "heard via": same sender+text = same packet.
+    pkt.header = (uint8_t)(PAYLOAD_TYPE_GRP_TXT << PH_TYPE_SHIFT);
+    pkt.payload[0] = bot.getChanHash();
+    pkt.payload_len = (uint16_t)(1 + std::min<size_t>(body.size(), 60));
+    memcpy(pkt.payload + 1, body.c_str(), pkt.payload_len - 1);
+    bot.onRawRx(&pkt);
+
+    mesh::GroupChannel chan;
+    memset(&chan, 0, sizeof(chan));
+    chan.hash[0] = bot.getChanHash();
+    memcpy(chan.secret, bot.getPsk(), sizeof(chan.secret));
+    bot.onGroupData(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, data, 5 + body.size(), NULL, "NodeName");
+  }
+
+  void flushSave() {
+    g_mock_millis += LAZY_SAVE_DELAY_MS + 1;
+    bot.loop(&fs);
+  }
+
+  // Run a CLI command through a canaried buffer and return the reply.
+  std::string cli(const char* cmd) {
+    const char* sub = cmd + 3;   // MyMesh strips the "bot" verb before dispatch
+    while (*sub == ' ') sub++;
+    CliReplyBuf buf;
+    botCLI(bot, sub, buf.reply());
+    buf.check(cmd);
+    return buf.reply();
+  }
+};
+
+// ---------------------------------------------------------------- defaults
+
+TEST_F(BotTest, FreshNodeIsOffWithNoChannelAndWritesNoFile) {
+  EXPECT_FALSE(bot.isEnabled());
+  EXPECT_EQ(bot.getPskLen(), 0);
+  EXPECT_EQ(bot.getChanHash(), 0);
+  EXPECT_EQ(bot.getName()[0], 0);
+  flushSave();
+  EXPECT_TRUE(fs.files.empty());
+}
+
+TEST_F(BotTest, DisabledBotIgnoresEverything) {
+  arm();
+  bot.setEnabled(false);
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 0);
+  EXPECT_EQ(bot.isEnabled(), false);
+}
+
+TEST_F(BotTest, WrongChannelOrTypeIsIgnored) {
+  arm();
+  uint8_t data[64];
+  memset(data, 0, sizeof(data));
+  data[4] = TXT_TYPE_PLAIN;
+  mesh::Packet pkt;
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  chan.hash[0] = bot.getChanHash();
+  chan.secret[0] ^= 1;   // hash matches but secret does not
+  bot.onGroupData(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, data, 6, NULL, "NodeName");
+  EXPECT_EQ(sends, 0);
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 1);
+}
+
+// Core decides a 16-byte key by checking that bytes 16..31 are zero, and HMACs
+// all 32 bytes (BaseChatMesh.cpp / Utils.cpp). A garbage tail makes the channel
+// match its hash but fail to decrypt. Poison the stack first so an uninitialised
+// tail cannot pass by luck on a fresh stack page.
+static void poisonStack() {
+  volatile uint8_t junk[128];
+  memset((void*)junk, 0xA5, sizeof(junk));
+}
+
+TEST_F(BotTest, ChannelSpecZeroPadsSixteenByteKeys) {
+  uint8_t secret[PUB_KEY_SIZE], len, hash;
+  memset(secret, 0xA5, sizeof(secret));
+  ASSERT_TRUE(parseChannelSpec("#bottest", secret, &len, &hash));
+  EXPECT_EQ(len, 16);
+  for (int i = 16; i < PUB_KEY_SIZE; i++) EXPECT_EQ(secret[i], 0) << i;
+
+  memset(secret, 0xA5, sizeof(secret));
+  ASSERT_TRUE(parseChannelSpec(HEX16, secret, &len, &hash));
+  EXPECT_EQ(len, 16);
+  for (int i = 16; i < PUB_KEY_SIZE; i++) EXPECT_EQ(secret[i], 0) << i;
+}
+
+TEST_F(BotTest, KeyOfferedToCoreIsZeroPadded) {
+  poisonStack();
+  ASSERT_TRUE(bot.setChannel("#bottest"));
+  bot.setEnabled(true);
+  uint8_t h[1] = { bot.getChanHash() };
+  mesh::GroupChannel dest[2];
+  memset(dest, 0xFF, sizeof(dest));   // core's candidate array is raw stack
+  ASSERT_EQ(bot.appendChannelByHash(h, dest, 2, 0), 1);
+  for (int i = 16; i < PUB_KEY_SIZE; i++) EXPECT_EQ(dest[0].secret[i], 0) << i;
+  for (int i = 16; i < PUB_KEY_SIZE; i++) EXPECT_EQ(bot.getPsk()[i], 0) << i;
+}
+
+// ---------------------------------------------------------------- channels
+
+TEST_F(BotTest, HashtagChannelMatchesFilterDerivation) {
+  uint8_t secret[16], hash;
+  deriveChannelKey("#bottest", secret, &hash);
+  ASSERT_TRUE(bot.setChannel("#bottest"));
+  EXPECT_EQ(bot.getPskLen(), 16);
+  EXPECT_EQ(bot.getChanHash(), hash);
+  EXPECT_EQ(memcmp(bot.getPsk(), secret, 16), 0);
+}
+
+TEST_F(BotTest, HexAndHashtagFormsAndOff) {
+  EXPECT_FALSE(bot.setChannel("#"));
+  EXPECT_FALSE(bot.setChannel("zz"));
+  EXPECT_FALSE(bot.setChannel("0123456789ABCDEF"));
+  EXPECT_TRUE(bot.setChannel(HEX16));
+  EXPECT_EQ(bot.getPskLen(), 16);
+  EXPECT_TRUE(bot.setChannel("#bottest"));
+  EXPECT_EQ(bot.getPskLen(), 16);
+  bot.clearChannel();
+  EXPECT_EQ(bot.getPskLen(), 0);
+  EXPECT_EQ(bot.getChanHash(), 0);
+}
+
+TEST_F(BotTest, AppendChannelByHashOffersOnlyWhenEnabledAndSet) {
+  uint8_t hash[1] = { (uint8_t)bot.getChanHash() };
+  mesh::GroupChannel dest[4];
+  memset(dest, 0, sizeof(dest));
+  EXPECT_EQ(bot.appendChannelByHash(hash, dest, 4, 0), 0);   // no key yet
+  bot.setEnabled(true);
+  EXPECT_EQ(bot.appendChannelByHash(hash, dest, 4, 0), 0);   // still no key
+  ASSERT_TRUE(bot.setChannel(HEX16));
+  hash[0] = bot.getChanHash();
+  EXPECT_EQ(bot.appendChannelByHash(hash, dest, 4, 0), 1);
+  EXPECT_EQ(dest[0].hash[0], hash[0]);
+  EXPECT_EQ(memcmp(dest[0].secret, bot.getPsk(), 32), 0);
+  // duplicate key already offered: no second slot burned
+  EXPECT_EQ(bot.appendChannelByHash(hash, dest, 4, 1), 0);
+  hash[0] ^= 1;
+  EXPECT_EQ(bot.appendChannelByHash(hash, dest, 4, 1), 0);
+  EXPECT_EQ(bot.appendChannelByHash(hash, dest, 1, 1), 0);   // list full
+}
+
+// ---------------------------------------------------------------- matching
+
+TEST_F(BotTest, UnifiedAliasesAllReachThePathReply) {
+  arm();
+  const char* triggers[] = { "test", "t", "path", "p", "m", "mt", "TEST",
+                             "  test  ", "\ttest\r\n", " T " };
+  const std::vector<uint8_t> path = { 0x1A, 0x2B, 0x3C, 0x4D };
+  for (const char* tr : triggers) {
+    sends = 0;
+    feed("Alice", tr, 2, path);
+    ASSERT_EQ(sends, 1) << tr;
+    EXPECT_EQ(sent_text, std::string("NodeName: @[Alice] 2h\n1A2B 3C4D")) << tr;
+    g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  }
+}
+
+TEST_F(BotTest, SubstringVariantsAreSilent) {
+  arm();
+  expectSilent({ "multitest", "mtest", "atest", "testing 123", "multipath" });
+}
+
+TEST_F(BotTest, TruncatedTextCannotLookLikeACommand) {
+  arm();
+  std::string padded = "test";
+  padded.append(30, ' ');
+  padded += "X";
+  feed("Alice", padded.c_str());
+  EXPECT_EQ(sends, 0);
+}
+
+TEST_F(BotTest, LongSenderNameStillAllowsExactCommand) {
+  arm();
+  feed("AVeryLongSenderNameThatExceedsTheSenderBuffer", "test");
+  EXPECT_EQ(sends, 1);
+}
+
+TEST_F(BotTest, IgnoresOtherBotTrafficMentioningW0RMT) {
+  arm();
+  expectSilent({
+    "ack @[🔥 W0RMT 02] | cf18,55f6,0700 (3 hops) | Received at: 16:08:02",
+    "ack @[🔥 W0RMT 02] | cf18,d947,df7c (3 hops) | SNR: -1.5 dB | "
+    "RSSI: -95 dBm | Received at: 16:08:02",
+    "[97ce] @[🔥 W0RMT 02] | 6 hops, 2-byte hashes, SNR 12.50 | recv 17:08:00",
+    "@[🔥 W0RMT 02] 2h",
+    "@[W0RMT 02]\nCF18 D947 DF7C 114D F877 9556"
+  });
+}
+
+TEST_F(BotTest, PingIsMentionOnlyAndPNeverMeansPing) {
+  arm();
+  feed("Alice", "ping");
+  ASSERT_EQ(sends, 1);
+  EXPECT_EQ(sent_text, "NodeName: @[Alice]");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "p");
+  ASSERT_EQ(sends, 2);
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 0h\ndirect");
+  feed("Alice", "ping, test");   // the parsed text of a help reply
+  EXPECT_EQ(sends, 2);
+}
+
+TEST_F(BotTest, HelpHasNoMentionLine) {
+  arm();
+  feed("Alice", "help");
+  ASSERT_EQ(sends, 1);
+  EXPECT_EQ(sent_text, "Commands: ping, test");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "h");
+  EXPECT_EQ(sent_text, "Commands: ping, test");
+  feed("Alice", "help me");
+  EXPECT_EQ(sends, 2);
+}
+
+TEST_F(BotTest, UnrelatedAndSingleLettersInsideWordsAreSilent) {
+  arm();
+  expectSilent({ "hello", "hi", "I saw a t earlier", "status time", "weather",
+                 "!t", "Commands", "W0RMT", "3h", "@[Alice]", "t!", "test." });
+}
+
+TEST_F(BotTest, MixedMessagesAreSilent) {
+  arm();
+  expectSilent({ "ping test", "test path", "mt test" });
+}
+
+TEST_F(BotTest, HopCountSuffixUsesReceivedPathGroups) {
+  arm();
+  feed("Alice", "test", 2, { 0x1A, 0x2B, 0x3C, 0x4D, 0x5E, 0x6F });
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 3h\n1A2B 3C4D 5E6F");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test", 2, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 5h\n0102 0304 0506 0708 090A");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test");
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 0h\ndirect");
+}
+
+TEST_F(BotTest, LongPathShowsFullHopsAndMarkedCut) {
+  arm();
+  feed("Alice", "test", 2, std::vector<uint8_t>(62, 0xAB));   // 31 two-byte hashes
+  ASSERT_EQ(sends, 1);
+  EXPECT_LE(sent_text.size(), (size_t)BOT_TEXT_MAX);
+  size_t nl = sent_text.find('\n');
+  ASSERT_NE(nl, std::string::npos);
+  EXPECT_EQ(sent_text.substr(0, nl), "NodeName: @[Alice] 31h");
+  std::string shown = sent_text.substr(nl + 1);
+  ASSERT_GE(shown.size(), 3u);
+  EXPECT_EQ(shown.substr(shown.size() - 3), "...");
+  EXPECT_LT(shown.size(), 31u * 5);
+}
+
+TEST_F(BotTest, BotNamePrefixAndSenderSanitation) {
+  arm();
+  bot.setName("TestBot");
+  feed("  A\x01lice  ", "test");
+  ASSERT_EQ(sends, 1);
+  EXPECT_EQ(sent_text, "TestBot: @[Alice] 0h\ndirect");
+  bot.setName("");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("", "test", 2, {});
+  EXPECT_EQ(sent_text, "NodeName: @[anon] 0h\ndirect");
+}
+
+TEST_F(BotTest, PathRenderingForEachHashSize) {
+  arm();
+  const uint8_t p1[] = { 0x1A, 0x2B, 0x3C };
+  feed("Alice", "test", 1, std::vector<uint8_t>(p1, p1 + 3));
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 3h\n1A 2B 3C");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  const uint8_t p3[] = { 1, 2, 3, 4, 5, 6 };
+  feed("Alice", "test", 3, std::vector<uint8_t>(p3, p3 + 6));
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 2h\n010203 040506");
+}
+
+TEST_F(BotTest, SendMetadataAndReplyBound) {
+  arm();
+  const uint8_t p[] = { 0xAA, 0xBB, 0xCC, 0xDD };
+  feed("Alice", "test", 2, std::vector<uint8_t>(p, p + 4), 1);
+  EXPECT_EQ(sends, 1);
+  EXPECT_EQ(sent_hash, bot.getChanHash());
+  EXPECT_EQ(sent_profile, 0);
+  EXPECT_EQ(sent_delay, 0u);   // the bot itself held the reply for its jitter
+  EXPECT_EQ(sent_secret, std::vector<uint8_t>(bot.getPsk(), bot.getPsk() + 32));
+  EXPECT_LE(sent_text.size(), (size_t)BOT_TEXT_MAX);
+}
+
+// ---------------------------------------------------------------- rate gate
+
+TEST_F(BotTest, GlobalIntervalSuppressesSecondReply) {
+  arm();
+  feed("Alice", "test");
+  feed("Bob", "ping");
+  EXPECT_EQ(sends, 1);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Bob", "ping");
+  EXPECT_EQ(sends, 2);
+}
+
+TEST_F(BotTest, FailedSendLeavesNoRateState) {
+  arm();
+  fail_send = true;
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 1);
+  fail_send = false;
+  feed("Alice", "test");   // same millis: the failed send closed no interval
+  EXPECT_EQ(sends, 2);
+}
+
+// ---------------------------------------------------------------- persistence
+
+TEST_F(BotTest, ConfigRoundTripsThroughBotCfg) {
+  arm();
+  bot.setName("TestBot");
+  flushSave();
+  ASSERT_TRUE(fs.exists(BOT_CFG_FILE));
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_TRUE(loaded.isEnabled());
+  EXPECT_STREQ(loaded.getName(), "TestBot");
+  EXPECT_EQ(loaded.getPskLen(), 16);
+  EXPECT_EQ(loaded.getChanHash(), bot.getChanHash());
+  EXPECT_EQ(memcmp(loaded.getPsk(), bot.getPsk(), 32), 0);
+}
+
+TEST_F(BotTest, CorruptRecordsFallBackToDefaults) {
+  bot.setEnabled(true);
+  ASSERT_TRUE(bot.setChannel(HEX16));
+  flushSave();
+  std::vector<uint8_t> good = fs.files[BOT_CFG_FILE];
+  ASSERT_EQ(good.size(), BOT_CFG_RECORD_BYTES);
+
+  // bad magic
+  fs.files[BOT_CFG_FILE] = good;
+  fs.files[BOT_CFG_FILE][0] ^= 1;
+  bot.load(&fs);
+  EXPECT_FALSE(bot.isEnabled());
+  // bad version
+  fs.files[BOT_CFG_FILE] = good;
+  fs.files[BOT_CFG_FILE][4] = 9;
+  bot.load(&fs);
+  EXPECT_FALSE(bot.isEnabled());
+  // bad CRC
+  fs.files[BOT_CFG_FILE] = good;
+  fs.files[BOT_CFG_FILE][BOT_CFG_PAYLOAD_BYTES] ^= 1;
+  bot.load(&fs);
+  EXPECT_FALSE(bot.isEnabled());
+  // short / long
+  fs.files[BOT_CFG_FILE] = std::vector<uint8_t>(good.begin(), good.end() - 1);
+  bot.load(&fs);
+  EXPECT_FALSE(bot.isEnabled());
+  fs.files[BOT_CFG_FILE] = good;
+  fs.files[BOT_CFG_FILE].push_back(0);
+  bot.load(&fs);
+  EXPECT_FALSE(bot.isEnabled());
+  // bad psk_len
+  fs.files[BOT_CFG_FILE] = good;
+  fs.files[BOT_CFG_FILE][23] = 7;
+  bot.load(&fs);
+  EXPECT_FALSE(bot.isEnabled());
+}
+
+// ---------------------------------------------------------------- CLI
+
+TEST_F(BotTest, CliStatusOnOffNameAndChan) {
+  EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none), trigger (none), snr on, heard on, names on, yield on, cooldown 30s");
+  EXPECT_EQ(cli("bot on"), "OK - bot on");
+  EXPECT_EQ(cli("bot name TestBot"), "OK - name set");
+  EXPECT_EQ(cli("bot chan #bottest"), "OK - chan h=" + expectedChanHash());
+  EXPECT_EQ(cli("bot"), "bot: on, name TestBot, chan h=" + expectedChanHash() +
+                        ", trigger (none), snr on, heard on, names on, yield on, cooldown 30s");
+  EXPECT_EQ(cli("bot name"), "OK - name set");
+  EXPECT_EQ(cli("bot chan off"), "OK - chan cleared");
+  EXPECT_EQ(cli("bot off"), "OK - bot off");
+}
+
+TEST_F(BotTest, CliAcceptsAFullLength32BytePsk) {
+  const char* hex64 = "000102030405060708090A0B0C0D0E0F"
+                      "101112131415161718191A1B1C1D1E1F";
+  std::string cmd = std::string("bot chan ") + hex64;
+  uint8_t key[32], h;
+  int key_len = 0;
+  ASSERT_TRUE(cliDecodePskHex(hex64, key, sizeof(key), &key_len));
+  mesh::Utils::sha256(&h, 1, key, 32);
+  char expected[24];
+  snprintf(expected, sizeof(expected), "OK - chan h=%02X", h);
+  EXPECT_EQ(cli(cmd.c_str()), expected);
+  EXPECT_EQ(bot.getPskLen(), 32);
+}
+
+TEST_F(BotTest, CliRejectsBothChanFormsAndBadValues) {
+  std::string both = std::string("bot chan #bottest ") + HEX16;
+  EXPECT_EQ(cli(both.c_str()), "Err - usage: chan #<name>|<psk-hex> | chan off");
+  EXPECT_EQ(cli("bot chan #"), "Err - chan name must be 1..15 chars");
+  EXPECT_EQ(cli("bot chan 0123"), "Err - psk must be 32 or 64 hex digits");
+  EXPECT_EQ(cli("bot name thisnameiswaytoolongtofit"), "Err - name must be 1..16 chars");
+  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|snr|heard|names|yield|cooldown|stats");
+  EXPECT_EQ(cli("bot nonsense"), "Err - usage: on|off|name|chan|trigger|snr|heard|names|yield|cooldown|stats");
+  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|snr|heard|names|yield|cooldown|stats");
+  EXPECT_EQ(cli("bot on junk"), "Err - usage: bot on|off");
+}
+
+TEST_F(BotTest, NonPlainTextWrongTypeAndShortPayloadAreIgnored) {
+  arm();
+  uint8_t data[64];
+  mesh::Packet pkt;
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  chan.hash[0] = bot.getChanHash();
+  memcpy(chan.secret, bot.getPsk(), sizeof(chan.secret));
+
+  // too short for the 5-byte group-text header
+  bot.onGroupData(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, data, 4, NULL, "NodeName");
+  EXPECT_EQ(sends, 0);
+
+  memset(data, 0, sizeof(data));
+  data[4] = TXT_TYPE_CLI_DATA << 2;
+  memcpy(data + 5, "Alice: test", 12);
+  bot.onGroupData(&pkt, PAYLOAD_TYPE_GRP_TXT, chan, data, 17, NULL, "NodeName");
+  EXPECT_EQ(sends, 0);
+
+  data[4] = TXT_TYPE_PLAIN;
+  bot.onGroupData(&pkt, PAYLOAD_TYPE_GRP_DATA, chan, data, 17, NULL, "NodeName");
+  EXPECT_EQ(sends, 0);
+}
+
+TEST_F(BotTest, LongPskWorksAndOffKeepsTheChannel) {
+  const char* hex64 = "000102030405060708090A0B0C0D0E0F"
+                      "101112131415161718191A1B1C1D1E1F";
+  ASSERT_TRUE(bot.setChannel(hex64));
+  EXPECT_EQ(bot.getPskLen(), 32);
+  bot.setEnabled(true);
+  bot.setCooldown(0);   // this test re-sends as the same sender
+  feed("Alice", "test");
+  ASSERT_EQ(sends, 1);
+  uint8_t expected_hash;
+  mesh::Utils::sha256(&expected_hash, 1, bot.getPsk(), 32);
+  EXPECT_EQ(bot.getChanHash(), expected_hash);
+
+  bot.setEnabled(false);
+  EXPECT_EQ(bot.getPskLen(), 32);   // off preserves the key
+  bot.setEnabled(true);             // one command to re-enable
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 2);
+}
+
+TEST_F(BotTest, RecordBytesAreDeterministic) {
+  arm();
+  bot.setName("TestBot");
+  flushSave();
+  std::vector<uint8_t> first = fs.files[BOT_CFG_FILE];
+  ASSERT_EQ(first.size(), BOT_CFG_RECORD_BYTES);
+  fs.files.erase(BOT_CFG_FILE);
+  bot.save(&fs);   // write the same state again
+  EXPECT_EQ(fs.files[BOT_CFG_FILE], first);
+}
+
+TEST_F(BotTest, FirstReplyAtMillisZeroClosesTheGate) {
+  g_mock_millis = 0;
+  arm();
+  feed("Alice", "test");
+  ASSERT_EQ(sends, 1);
+  feed("Alice", "test");   // millis still 0: must be suppressed
+  EXPECT_EQ(sends, 1);
+}
+
+int main(int argc, char** argv) {
+  ::testing::InitGoogleTest(&argc, argv);
+  return RUN_ALL_TESTS();
+}
+
+// ================================================================ fork options
+// Last-hop SNR, yield-to-other-bots and per-sender cooldown.
+
+TEST_F(BotTest, ReplyIsHeldForItsJitterThenSent) {
+  arm();
+  jitter_ms = 2000;
+  feedRaw("Alice", "test");
+  EXPECT_EQ(sends, 0);
+  EXPECT_TRUE(bot.hasPending());
+  g_mock_millis += 1999;
+  bot.tick();
+  EXPECT_EQ(sends, 0);
+  g_mock_millis += 1;
+  bot.tick();
+  EXPECT_EQ(sends, 1);
+  EXPECT_FALSE(bot.hasPending());
+  bot.tick();
+  EXPECT_EQ(sends, 1);
+}
+
+TEST_F(BotTest, SnrSuffixOnTestAndPingButNotHelp) {
+  arm();
+  bot.setOption(BOT_OPT_SNR, true);
+  snr_q = 26;   // 6.5 dB
+  feed("Alice", "test", 2, { 0x1A, 0x2B, 0x3C, 0x4D, 0x5E, 0x6F });
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 3h snr 6.5\n1A2B 3C4D 5E6F");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  snr_q = 40;
+  feed("Alice", "test");
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 0h snr 10\ndirect");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  snr_q = -30;
+  feed("Alice", "ping");
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] snr -7.5");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "help");
+  EXPECT_EQ(sent_text, "Commands: ping, test");
+}
+
+TEST_F(BotTest, SnrQuarterStepsFormatExactly) {
+  arm();
+  bot.setOption(BOT_OPT_SNR, true);
+  const struct { int8_t q; const char* s; } cases[] = {
+    { 0, " snr 0" }, { 1, " snr 0.25" }, { 3, " snr 0.75" }, { -1, " snr -0.25" },
+    { -2, " snr -0.5" }, { 127, " snr 31.75" }, { -128, " snr -32" },
+  };
+  for (const auto& c : cases) {
+    snr_q = c.q;
+    feed("Alice", "ping");
+    EXPECT_EQ(sent_text, std::string("NodeName: @[Alice]") + c.s) << (int)c.q;
+    g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  }
+}
+
+TEST_F(BotTest, YieldsWhenAnotherBotAnswersTheSameSenderFirst) {
+  arm();
+  feedRaw("Alice", "test");
+  ASSERT_TRUE(bot.hasPending());
+  feedRaw("OtherBot", "@[Alice] 2h\n1A2B 3C4D");   // someone else answered
+  EXPECT_FALSE(bot.hasPending());
+  g_mock_millis += 5000;
+  bot.tick();
+  EXPECT_EQ(sends, 0);
+  EXPECT_EQ(bot.getYielded(), 1u);
+}
+
+TEST_F(BotTest, YieldIgnoresRepliesToOtherSendersAndCanBeTurnedOff) {
+  arm();
+  feedRaw("Alice", "test");
+  feedRaw("OtherBot", "@[Bob] 1h\nAAAA");          // not our request
+  EXPECT_TRUE(bot.hasPending());
+  deliver();
+  EXPECT_EQ(sends, 1);
+
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  bot.setOption(BOT_OPT_YIELD, false);
+  feedRaw("Alice", "test");
+  feedRaw("OtherBot", "@[Alice] 2h\n1A2B 3C4D");
+  EXPECT_TRUE(bot.hasPending());
+  deliver();
+  EXPECT_EQ(sends, 2);
+}
+
+TEST_F(BotTest, YieldMatchesLongSenderNamesByPrefix) {
+  arm();
+  feedRaw("AVeryLongNodeName-01", "test");   // 20 chars, longer than our name field
+  feedRaw("OtherBot", "@[AVeryLongNodeName-01] 1h\nAAAA");
+  EXPECT_FALSE(bot.hasPending());
+}
+
+TEST_F(BotTest, AnotherTriggerWhilePendingIsIgnored) {
+  arm();
+  feedRaw("Alice", "test");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;   // gate open, but one reply is in flight
+  feedRaw("Bob", "test");
+  deliver();
+  EXPECT_EQ(sends, 1);
+  EXPECT_NE(sent_text.find("@[Alice]"), std::string::npos);
+}
+
+TEST_F(BotTest, DisablingOrChangingChannelDropsThePendingReply) {
+  arm();
+  feedRaw("Alice", "test");
+  bot.setEnabled(false);
+  EXPECT_FALSE(bot.hasPending());
+  bot.setEnabled(true);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feedRaw("Alice", "test");
+  ASSERT_TRUE(bot.setChannel("#bottest"));
+  EXPECT_FALSE(bot.hasPending());
+  g_mock_millis += 10000;
+  bot.tick();
+  EXPECT_EQ(sends, 0);
+}
+
+TEST_F(BotTest, FailedDeferredSendRestoresTheGate) {
+  arm();
+  fail_send = true;
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 1);
+  fail_send = false;
+  feed("Alice", "test");   // same millis: the failed send closed no interval
+  EXPECT_EQ(sends, 2);
+}
+
+TEST_F(BotTest, PerSenderCooldown) {
+  arm();
+  bot.setCooldown(30);
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 1);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test");            // inside Alice's 30 s window
+  EXPECT_EQ(sends, 1);
+  EXPECT_EQ(bot.getCooled(), 1u);
+  feed("Bob", "test");              // a different sender is not affected
+  EXPECT_EQ(sends, 2);
+  g_mock_millis += 30000;
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 3);
+}
+
+TEST_F(BotTest, CooldownRemembersSeveralSendersAndEvictsTheOldest) {
+  arm();
+  bot.setCooldown(3600);
+  char nm[8];
+  for (int i = 0; i < BOT_RECENT_SENDERS + 1; i++) {
+    snprintf(nm, sizeof(nm), "N%d", i);
+    feed(nm, "test");
+    g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  }
+  EXPECT_EQ(sends, BOT_RECENT_SENDERS + 1);
+  feed("N0", "test");               // evicted: answered again
+  EXPECT_EQ(sends, BOT_RECENT_SENDERS + 2);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("N5", "test");               // still remembered
+  EXPECT_EQ(sends, BOT_RECENT_SENDERS + 2);
+}
+
+TEST_F(BotTest, CliSnrYieldCooldown) {
+  EXPECT_EQ(cli("bot snr off"), "OK - snr off");
+  EXPECT_FALSE(bot.hasOption(BOT_OPT_SNR));
+  EXPECT_EQ(cli("bot yield off"), "OK - yield off");
+  EXPECT_FALSE(bot.hasOption(BOT_OPT_YIELD));
+  EXPECT_EQ(cli("bot snr on"), "OK - snr on");
+  EXPECT_EQ(cli("bot cooldown 0"), "OK - cooldown 0s");
+  EXPECT_EQ(cli("bot cooldown 3600"), "OK - cooldown 3600s");
+  EXPECT_EQ(bot.getCooldown(), 3600);
+  EXPECT_EQ(cli("bot cooldown 3601"), "Err - usage: bot cooldown <0..3600 s>");
+  EXPECT_EQ(cli("bot cooldown -1"), "Err - usage: bot cooldown <0..3600 s>");
+  EXPECT_EQ(cli("bot cooldown"), "Err - usage: bot cooldown <0..3600 s>");
+  EXPECT_EQ(cli("bot snr maybe"), "Err - usage: bot snr on|off");
+  EXPECT_EQ(cli("bot yield"), "Err - usage: bot yield on|off");
+  EXPECT_EQ(bot.getCooldown(), 3600);
+}
+
+TEST_F(BotTest, OptionsRoundTripThroughBotCfg) {
+  arm();
+  bot.setOption(BOT_OPT_YIELD, false);
+  bot.setCooldown(120);
+  flushSave();
+  ASSERT_EQ(fs.files[BOT_CFG_FILE].size(), (size_t)BOT_CFG_RECORD_BYTES);
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_FALSE(loaded.hasOption(BOT_OPT_SNR));   // arm() turned it off
+  EXPECT_FALSE(loaded.hasOption(BOT_OPT_YIELD));
+  EXPECT_EQ(loaded.getCooldown(), 120);
+}
+
+TEST_F(BotTest, StockV1RecordLoadsWithDefaultsAndIsUpgraded) {
+  BotCfgRecordV1 v1;
+  memset(&v1, 0, sizeof(v1));
+  memcpy(v1.magic, BOT_CFG_MAGIC, 4);
+  v1.version = 1;
+  v1.enabled = 1;
+  strcpy(v1.name, "OldBot");
+  v1.psk_len = 16;
+  uint8_t key[32]; uint8_t len, hash;
+  ASSERT_TRUE(parseChannelSpec(HEX16, key, &len, &hash));
+  memcpy(v1.psk, key, 32);
+  uint16_t crc = crc16_ccitt((const uint8_t*)&v1, sizeof(v1));
+  std::vector<uint8_t> file((const uint8_t*)&v1, (const uint8_t*)&v1 + sizeof(v1));
+  file.push_back((uint8_t)(crc & 0xFF));
+  file.push_back((uint8_t)(crc >> 8));
+  ASSERT_EQ(file.size(), (size_t)BOT_CFG_V1_RECORD_BYTES);
+  fs.files[BOT_CFG_FILE] = file;
+
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_TRUE(loaded.isEnabled());
+  EXPECT_STREQ(loaded.getName(), "OldBot");
+  EXPECT_EQ(loaded.getChanHash(), hash);
+  EXPECT_EQ(loaded.getOptions(), BOT_DEFAULT_OPTS);
+  EXPECT_EQ(loaded.getCooldown(), BOT_DEFAULT_COOLDOWN_S);
+  g_mock_millis += LAZY_SAVE_DELAY_MS + 1;
+  loaded.loop(&fs);                 // the v1 file is rewritten as v2
+  EXPECT_EQ(fs.files[BOT_CFG_FILE].size(), (size_t)BOT_CFG_RECORD_BYTES);
+}
+
+TEST_F(BotTest, V2RecordWithOutOfRangeCooldownIsRejected) {
+  arm();
+  flushSave();
+  std::vector<uint8_t> good = fs.files[BOT_CFG_FILE];
+  BotCfgRecord rec;
+  memcpy(&rec, good.data(), sizeof(rec));
+  rec.cooldown_s = BOT_COOLDOWN_MAX_S + 1;
+  uint16_t crc = crc16_ccitt((const uint8_t*)&rec, sizeof(rec));
+  memcpy(good.data(), &rec, sizeof(rec));
+  memcpy(good.data() + sizeof(rec), &crc, 2);
+  fs.files[BOT_CFG_FILE] = good;
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_FALSE(loaded.isEnabled());
+}
+
+TEST_F(BotTest, OwnStyleRepliesAndChatterNeverTrigger) {
+  arm();
+  bot.setOption(BOT_OPT_SNR, true);
+  expectSilent({ "NodeName: @[Alice] 0h snr 10", "@[Alice] 3h", "snr", "testing", "multitest",
+                 "Commands: ping, test" });
+}
+
+TEST_F(BotTest, CustomTriggerAnswersLikeTestAndIsCaseInsensitive) {
+  arm();
+  ASSERT_TRUE(bot.setTrigger("Radiocheck"));
+  EXPECT_STREQ(bot.getTrigger(), "radiocheck");
+  feed("Alice", "RADIOCHECK", 2, { 0x1A, 0x2B });
+  ASSERT_EQ(sends, 1);
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 1h\n1A2B");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test");               // built-ins still work
+  EXPECT_EQ(sends, 2);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  expectSilentAfter(2, { "radiocheck please", "radio", "xradiocheck" });
+  feed("Alice", "help");
+  EXPECT_EQ(sent_text, "Commands: ping, test, radiocheck");
+}
+
+TEST_F(BotTest, TriggerValidationAndCli) {
+  EXPECT_FALSE(bot.setTrigger("two words"));
+  EXPECT_FALSE(bot.setTrigger("waytoolongtriggerword"));
+  EXPECT_FALSE(bot.setTrigger("bad,comma"));
+  EXPECT_EQ(cli("bot trigger rc!"), "OK - trigger rc!");
+  EXPECT_EQ(cli("bot trigger"), "OK - trigger cleared");
+  EXPECT_EQ(bot.getTrigger()[0], 0);
+  EXPECT_EQ(cli("bot trigger Ping-Me"), "OK - trigger ping-me");
+  EXPECT_EQ(cli("bot trigger a b"), "Err - usage: bot trigger [<word>] (1..15 chars, no spaces)");
+  EXPECT_EQ(cli("bot trigger off"), "OK - trigger cleared");
+}
+
+TEST_F(BotTest, TriggerRoundTripsAndLongestStatusFits) {
+  bot.setEnabled(true);
+  bot.setName("ABCDEFGHIJKLMNOP");
+  ASSERT_TRUE(bot.setChannel(HEX16));
+  ASSERT_TRUE(bot.setTrigger("abcdefghijklmno"));
+  bot.setCooldown(3600);
+  flushSave();
+  ASSERT_EQ(fs.files[BOT_CFG_FILE].size(), (size_t)BOT_CFG_RECORD_BYTES);
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_STREQ(loaded.getTrigger(), "abcdefghijklmno");
+  EXPECT_EQ(loaded.getCooldown(), 3600);
+  std::string st = cli("bot");
+  EXPECT_LE(st.size(), (size_t)CLI_REPLY_MAX);
+  EXPECT_NE(st.find("trigger abcdefghijklmno"), std::string::npos) << st;
+}
+
+TEST_F(BotTest, V2RecordLoadsKeepsOptionsAndIsUpgraded) {
+  BotCfgRecordV2 v2;
+  memset(&v2, 0, sizeof(v2));
+  memcpy(v2.magic, BOT_CFG_MAGIC, 4);
+  v2.version = 2;
+  v2.enabled = 1;
+  v2.psk_len = 16;
+  uint8_t key[32]; uint8_t len, hash;
+  ASSERT_TRUE(parseChannelSpec(HEX16, key, &len, &hash));
+  memcpy(v2.psk, key, 32);
+  v2.opts = BOT_OPT_YIELD;
+  v2.cooldown_s = 90;
+  uint16_t crc = crc16_ccitt((const uint8_t*)&v2, sizeof(v2));
+  std::vector<uint8_t> file((const uint8_t*)&v2, (const uint8_t*)&v2 + sizeof(v2));
+  file.push_back((uint8_t)(crc & 0xFF));
+  file.push_back((uint8_t)(crc >> 8));
+  fs.files[BOT_CFG_FILE] = file;
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_TRUE(loaded.isEnabled());
+  EXPECT_EQ(loaded.getOptions(), BOT_OPT_YIELD);
+  EXPECT_EQ(loaded.getCooldown(), 90);
+  EXPECT_EQ(loaded.getTrigger()[0], 0);
+  g_mock_millis += LAZY_SAVE_DELAY_MS + 1;
+  loaded.loop(&fs);
+  EXPECT_EQ(fs.files[BOT_CFG_FILE].size(), (size_t)BOT_CFG_RECORD_BYTES);
+}
+
+// ---------------------------------------------------------------- heard via
+
+// A duplicate copy of a request: same payload, different route, never
+// reaches onGroupData (the mesh dedups it), only the raw-receive hook.
+static void rawCopy(ChatBot& bot, const char* sender, const char* text,
+                    const std::vector<uint8_t>& path, int8_t snr_q, uint8_t hash_size = 2) {
+  std::string body = std::string(sender) + ": " + text;
+  mesh::Packet pkt;
+  pkt.setPathHashSizeAndCount(hash_size, (uint8_t)(path.size() / hash_size));
+  if (!path.empty()) memcpy(pkt.path, path.data(), path.size());
+  pkt.header = (uint8_t)(PAYLOAD_TYPE_GRP_TXT << PH_TYPE_SHIFT);
+  pkt.payload[0] = bot.getChanHash();
+  pkt.payload_len = (uint16_t)(1 + std::min<size_t>(body.size(), 60));
+  memcpy(pkt.payload + 1, body.c_str(), pkt.payload_len - 1);
+  pkt._snr = snr_q;
+  bot.onRawRx(&pkt);
+}
+
+TEST_F(BotTest, HeardViaListsEveryRouteStrongestFirst) {
+  arm();
+  bot.setOption(BOT_OPT_HEARD, true);
+  snr_q = 26;   // 6.5 via 5438
+  feedRaw("Alice", "test", 2, { 0x1A, 0x2B, 0x54, 0x38 });
+  rawCopy(bot, "Alice", "test", { 0xA8, 0xB4 }, -8);          // -2 via A8B4
+  rawCopy(bot, "Alice", "test", { 0x1A, 0x2B, 0x77, 0xC1 }, -36);  // -9 via 77C1
+  rawCopy(bot, "Alice", "test", { 0x99, 0x54, 0x38 }, 10, 1);  // 1-byte path ends "38": distinct
+  rawCopy(bot, "Bob", "test", { 0xEE, 0xEE }, 40);             // other packet: ignored
+  deliver();
+  ASSERT_EQ(sends, 1);
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 2h\n1A2B 5438\nheard 4x: 5438 6.5, 38 2.5, A8B4 -2, 77C1 -9");
+}
+
+TEST_F(BotTest, HeardViaSilentForASingleCopyAndKeepsBestSnrPerHop) {
+  arm();
+  bot.setOption(BOT_OPT_HEARD, true);
+  feed("Alice", "test", 2, { 0x54, 0x38 });
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 1h\n5438");   // one copy: no heard line
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  // (a different sender: the native SHA-256 mock only mixes the first bytes)
+  snr_q = -4;
+  feedRaw("Bobby", "ping", 2, { 0x54, 0x38 });
+  rawCopy(bot, "Bobby", "ping", { 0x54, 0x38 }, 12);   // same hop heard twice: one entry, best SNR
+  rawCopy(bot, "Bobby", "ping", {}, 20);               // direct copy
+  deliver();
+  EXPECT_EQ(sent_text, "NodeName: @[Bobby]\nheard 3x: direct 5, 5438 3");
+}
+
+TEST_F(BotTest, HeardViaOffAndCli) {
+  arm();
+  feedRaw("Alice", "test", 2, { 0x54, 0x38 });
+  rawCopy(bot, "Alice", "test", { 0xA8, 0xB4 }, 0);
+  deliver();
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 1h\n5438");   // arm() turned heard off
+  EXPECT_EQ(cli("bot heard on"), "OK - heard on");
+  EXPECT_TRUE(bot.hasOption(BOT_OPT_HEARD));
+  EXPECT_EQ(cli("bot heard nope"), "Err - usage: bot heard on|off");
+}
+
+TEST_F(BotTest, HeardViaStaysWithinOnePacket) {
+  arm();
+  bot.setOption(BOT_OPT_HEARD, true);
+  bot.setName("ABCDEFGHIJKLMNOP");
+  std::vector<uint8_t> longpath;
+  for (int i = 0; i < 40; i++) longpath.push_back((uint8_t)i);
+  feedRaw("AVeryLongNameXYZ", "test", 2, longpath);
+  for (int i = 0; i < 12; i++) rawCopy(bot, "AVeryLongNameXYZ", "test", { 0x10, (uint8_t)i }, (int8_t)(-50 + i));
+  deliver();
+  ASSERT_EQ(sends, 1);
+  EXPECT_LE(sent_text.size(), (size_t)BOT_TEXT_MAX);
+}
+
+// ---------------------------------------------------------------- repeater names
+
+static std::vector<uint8_t> key3(uint8_t a, uint8_t b, uint8_t c) {
+  std::vector<uint8_t> k(32, 0x77);
+  k[0] = a; k[1] = b; k[2] = c;
+  return k;
+}
+
+TEST_F(BotTest, NamesReplaceHexInPathAndHeardList) {
+  arm();
+  bot.setOption(BOT_OPT_NAMES, true);
+  bot.setOption(BOT_OPT_HEARD, true);
+  bot.onRepeaterAdvert(key3(0x54, 0x38, 0x01).data(), "Ridge \xF0\x9F\x93\xA1 Top");  // emoji dropped
+  bot.onRepeaterAdvert(key3(0x1A, 0x2B, 0x02).data(), "Downtown North Tower");        // shortened
+  snr_q = 26;
+  feedRaw("Alice", "test", 2, { 0x1A, 0x2B, 0x54, 0x38, 0x99, 0x99 });
+  rawCopy(bot, "Alice", "test", { 0x54, 0x38 }, -8);
+  deliver();
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 3h\nDowntown Nor > Ridge Top > 9999\nheard 2x: 9999 6.5, Ridge Top -2");
+}
+
+TEST_F(BotTest, AmbiguousOneBytePrefixStaysHex) {
+  arm();
+  bot.setOption(BOT_OPT_NAMES, true);
+  bot.onRepeaterAdvert(key3(0x38, 0x01, 0x01).data(), "Alpha");
+  bot.onRepeaterAdvert(key3(0x38, 0x02, 0x02).data(), "Bravo");
+  bot.onRepeaterAdvert(key3(0x41, 0x02, 0x02).data(), "Charlie");
+  feed("Alice", "test", 1, { 0x38, 0x41 });
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 2h\n38 > Charlie");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test", 2, { 0x38, 0x02 });       // 2-byte hop resolves it
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 1h\nBravo");
+}
+
+TEST_F(BotTest, NamesOffOrUnknownKeepsHexFormat) {
+  arm();
+  bot.onRepeaterAdvert(key3(0x54, 0x38, 0x01).data(), "Ridge Top");   // names off: not even learned
+  EXPECT_EQ(bot.getNames().count(), 0);
+  bot.setOption(BOT_OPT_NAMES, true);
+  feed("Alice", "test", 2, { 0x1A, 0x2B, 0x54, 0x38 });              // on, but nothing known
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 2h\n1A2B 5438");
+}
+
+TEST_F(BotTest, NamesUpdateEvictAndPersist) {
+  arm();
+  bot.setOption(BOT_OPT_NAMES, true);
+  bot.onRepeaterAdvert(key3(0x01, 0x00, 0x00).data(), "First");
+  bot.onRepeaterAdvert(key3(0x01, 0x00, 0x00).data(), "Renamed");
+  EXPECT_EQ(bot.getNames().count(), 1);
+  uint8_t hop[2] = { 0x01, 0x00 };
+  EXPECT_STREQ(bot.getNames().lookup(hop, 2), "Renamed");
+  for (int i = 0; i < RNAMES_SLOTS + 5; i++) {
+    g_mock_millis += 10;
+    char nm[12];
+    snprintf(nm, sizeof(nm), "R%d", i);
+    bot.onRepeaterAdvert(key3(0x80, (uint8_t)i, 0x00).data(), nm);
+  }
+  EXPECT_EQ(bot.getNames().count(), RNAMES_SLOTS);
+  EXPECT_EQ(bot.getNames().lookup(hop, 2), nullptr);          // oldest evicted
+  uint8_t newest[2] = { 0x80, (uint8_t)(RNAMES_SLOTS + 4) };
+  EXPECT_STREQ(bot.getNames().lookup(newest, 2), "R68");
+
+  g_mock_millis += LAZY_SAVE_DELAY_MS + 1;
+  bot.loop(&fs);
+  ASSERT_TRUE(fs.exists(RNAMES_FILE));
+  RepeaterNames loaded;
+  loaded.load(&fs);
+  EXPECT_EQ(loaded.count(), RNAMES_SLOTS);
+  EXPECT_STREQ(loaded.lookup(newest, 2), "R68");
+
+  fs.files[RNAMES_FILE][10] ^= 0x5A;                         // corrupt: ignored
+  RepeaterNames bad;
+  bad.load(&fs);
+  EXPECT_EQ(bad.count(), 0);
+}
+
+TEST_F(BotTest, StatsAndNamesCli) {
+  EXPECT_EQ(cli("bot names off"), "OK - names off");
+  EXPECT_FALSE(bot.hasOption(BOT_OPT_NAMES));
+  EXPECT_EQ(cli("bot names on"), "OK - names on");
+  EXPECT_EQ(cli("bot stats"), "bot stats: yielded 0, cooled 0, repeater names 0");
+  EXPECT_EQ(cli("bot stats x"), "Err - usage: bot stats");
+}
+
+TEST_F(BotTest, ShortenName) {
+  char out[RNAMES_NAME_MAX + 1];
+  RepeaterNames::shorten("  a,b>c   d  ", out);
+  EXPECT_STREQ(out, "a b c d");
+  RepeaterNames::shorten("\xF0\x9F\x93\xA1", out);
+  EXPECT_STREQ(out, "");
+}

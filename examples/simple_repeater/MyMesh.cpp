@@ -605,6 +605,7 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
 }
 
 void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
+  bot.onRawRx(pkt);   // test bot "heard via": every copy, before dedup
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 1) {
     bridge.sendPacket(pkt);
@@ -786,6 +787,54 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
       putNeighbour(id, timestamp, packet->getSNR());
     }
   }
+
+  // test bot: remember repeater (and room server) names for path replies
+  if (bot.isEnabled()) {
+    AdvertDataParser parser(app_data, app_data_len);
+    if (parser.isValid() && parser.hasName() &&
+        (parser.getType() == ADV_TYPE_REPEATER || parser.getType() == ADV_TYPE_ROOM)) {
+      bot.onRepeaterAdvert(id.pub_key, parser.getName());
+    }
+  }
+}
+
+int MyMesh::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channels[], int max_matches) {
+  int n = mesh::Mesh::searchChannelsByHash(hash, channels, max_matches);
+  if (n < max_matches) n += bot.appendChannelByHash(hash, channels, max_matches, n);
+  return n;
+}
+
+void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
+                             uint8_t* data, size_t len) {
+  bot.onGroupData(packet, type, channel, data, len, recv_pkt_region, _prefs.node_name);
+}
+
+// Test bot replies are ordinary flooded group texts. MyMesh owns the timestamp
+// and the RNG; ChatBot owns the text and the channel secret.
+static bool botSend(void* ctx, const uint8_t* secret, uint8_t chan_hash, uint8_t radio_profile,
+                    uint32_t delay_ms, const char* text, size_t text_len) {
+  (void)radio_profile;
+  MyMesh* m = (MyMesh*)ctx;
+  mesh::GroupChannel chan;
+  memset(&chan, 0, sizeof(chan));
+  chan.hash[0] = chan_hash;
+  memcpy(chan.secret, secret, sizeof(chan.secret));
+  uint8_t msg[BOT_REPLY_BUF];
+  uint32_t ts = m->getRTCClock()->getCurrentTime();
+  memcpy(msg, &ts, 4);
+  msg[4] = 0;   // TXT_TYPE_PLAIN
+  if (text_len > BOT_TEXT_MAX) text_len = BOT_TEXT_MAX;
+  memcpy(msg + 5, text, text_len);
+  msg[5 + text_len] = 0;
+  mesh::Packet* pkt = m->createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, chan, msg, 5 + text_len);
+  if (!pkt) return false;
+  m->sendBotReply(pkt, delay_ms);
+  return true;
+}
+
+static uint32_t botJitter(void* ctx) {
+  MyMesh* m = (MyMesh*)ctx;
+  return m->getRNG()->nextInt(BOT_REPLY_DELAY_MIN_MS, BOT_REPLY_DELAY_MAX_MS);
 }
 
 void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, const uint8_t *secret,
@@ -1045,6 +1094,17 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.interference_threshold = 0; // disabled
   _prefs.cad_enabled = 0;            // hardware CAD before TX (off by default; 'set cad on')
   _prefs.loop_detect = LOOP_DETECT_MINIMAL;
+  // Test bot builds start as a quiet, bot-only node: no forwarding until
+  // `set repeat on`, and no 2-minute zero-hop adverts (flood adverts still go
+  // out every flood.advert.interval hours so the node shows up on maps).
+  // Only fresh installs get this; saved prefs win.
+#ifndef BOT_DEFAULT_REPEAT_OFF
+#define BOT_DEFAULT_REPEAT_OFF 1
+#endif
+#if BOT_DEFAULT_REPEAT_OFF
+  _prefs.disable_fwd = 1;
+  _prefs.advert_interval = 0;
+#endif
 
   // bridge defaults
   _prefs.bridge_enabled = 1;    // enabled
@@ -1086,6 +1146,7 @@ void MyMesh::begin(FILESYSTEM *fs) {
   acl.load(_fs, self_id);
   // TODO: key_store.begin();
   region_map.load(_fs);
+  bot.begin(_fs, this, botSend, botJitter);
 
   // establish default-scope
   {
@@ -1417,6 +1478,10 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       sendNodeDiscoverReq();
       strcpy(reply, "OK - Discover sent");
     }
+  } else if (memcmp(command, "bot", 3) == 0 && (command[3] == ' ' || command[3] == 0)) {
+    const char* sub = command + 3;
+    while (*sub == ' ') sub++;
+    botCLI(bot, sub, reply);
   } else{
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
   }
@@ -1428,6 +1493,7 @@ void MyMesh::loop() {
 #endif
 
   mesh::Mesh::loop();
+  bot.loop(_fs);
 
   if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {
     mesh::Packet *pkt = createSelfAdvert();

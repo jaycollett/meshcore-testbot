@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeshCore Test Bot: flash and set up</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#5d6678; --line:#dde1e8; --accent:#1f6feb; --ok:#1a7f37; --bad:#cf222e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1218; --card:#171b23; --ink:#e6e9ef; --muted:#9aa3b2; --line:#2a303c; --accent:#4c8dff; --ok:#3fb950; --bad:#f85149; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h2 { font-size: 18px; margin: 0 0 4px; display:flex; align-items:center; gap:10px; }
+  .step { display:inline-grid; place-items:center; width:26px; height:26px; border-radius:50%; background:var(--accent); color:#fff; font-size:14px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 2px 0 12px; }
+  label { display:block; font-weight:600; margin: 12px 0 4px; }
+  input[type=text], input[type=password], input[type=number], select { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink); font: inherit; }
+  .row { display:grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 600px) { .row { grid-template-columns: 1fr; } }
+  .check { display:flex; gap:10px; align-items:flex-start; margin: 12px 0 0; font-weight: 400; }
+  .check input { margin-top: 4px; }
+  .check b { display:block; }
+  button { font: inherit; font-weight: 600; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .actions { display:flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; align-items:center; }
+  .status { font-size: 14px; color: var(--muted); }
+  .status.ok { color: var(--ok); } .status.bad { color: var(--bad); }
+  .key { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; word-break: break-all; color: var(--muted); }
+  pre#log { background: var(--bg); border:1px solid var(--line); border-radius: 8px; padding: 10px; max-height: 240px; overflow:auto; font-size: 12px; white-space: pre-wrap; }
+  .preview { font-family: ui-monospace, Menlo, Consolas, monospace; background: var(--bg); border:1px dashed var(--line); border-radius: 8px; padding: 10px; white-space: pre; font-size: 13px; }
+  .hidden { display:none; }
+  details summary { cursor:pointer; font-weight:600; margin-top: 12px; }
+  .warn { background: color-mix(in srgb, var(--bad) 12%, transparent); border-radius: 8px; padding: 10px; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>MeshCore Test Bot</h1>
+  <p class="sub">A node that answers <code>test</code> on your mesh's test channel with the hop count, path and signal. It runs on the radio by itself. You don't need a phone, a computer or the internet once it's set up.</p>
+
+  <div id="nosupport" class="warn hidden">This page needs <b>Chrome or Edge on a computer</b>. Those browsers can talk to a USB radio; Safari, Firefox and phones can't.</div>
+
+  <section>
+    <h2><span class="step">1</span> Flash the firmware</h2>
+    <p class="hint">Plug the board in with a USB data cable. Flashing erases it and turns it into a test bot. Skip this step if it already runs the test bot firmware.</p>
+    <label for="board">Board</label>
+    <select id="board">
+      <option value="heltec_v4_repeater">Heltec V4</option>
+      <option value="heltec_v4_tft_repeater">Heltec V4 with TFT screen</option>
+      <option value="Heltec_v3_repeater">Heltec V3</option>
+    </select>
+    <div class="actions">
+      <esp-web-install-button id="installer" manifest="firmware/heltec_v4_repeater.json">
+        <button slot="activate">Flash firmware</button>
+        <span slot="unsupported" class="status bad">Flashing needs Chrome or Edge on a computer.</span>
+      </esp-web-install-button>
+      <span class="status">After flashing, unplug and replug the board, then continue to step 2.</span>
+    </div>
+    <p class="hint">RAK4631 and other nRF52 boards: download the <code>.uf2</code> from the project's Releases page and drag it onto the board's USB drive.</p>
+  </section>
+
+  <section>
+    <h2><span class="step">2</span> Connect</h2>
+    <p class="hint">Close the flasher window and any other app using the board first. Your browser will ask which USB port to use.</p>
+    <div class="actions">
+      <button id="connect">Connect to node</button>
+      <button id="disconnect" class="secondary hidden">Disconnect</button>
+      <span id="connStatus" class="status">Not connected</span>
+    </div>
+  </section>
+
+  <section id="setup">
+    <h2><span class="step">3</span> Set up</h2>
+    <p class="hint">Connecting fills in the node's current settings. Change what you need, then press <b>Save to node</b>.</p>
+
+    <label for="nodeName">Node name</label>
+    <input id="nodeName" type="text" maxlength="31" placeholder="e.g. Downtown Test Bot">
+    <p class="hint">How the node shows up in other people's contact lists.</p>
+
+    <label for="adminPw">New admin password</label>
+    <input id="adminPw" type="password" maxlength="15" placeholder="leave blank to keep the current one" autocomplete="new-password">
+    <p class="hint">A new node uses a well-known default password. Set your own so nobody else can log in to it remotely.</p>
+
+    <div class="row">
+      <div>
+        <label for="preset">Radio settings</label>
+        <select id="preset">
+          <option value="">Keep current</option>
+          <option value="910.525,62.5,7,5">USA / Canada (910.525 MHz, BW 62.5, SF7, CR5)</option>
+          <option value="869.618,62.5,8,8">EU / UK narrow (869.618 MHz, BW 62.5, SF8, CR8)</option>
+          <option value="custom">Custom…</option>
+        </select>
+      </div>
+      <div>
+        <label for="txPower">Transmit power (dBm)</label>
+        <input id="txPower" type="number" min="1" max="30" placeholder="keep current">
+      </div>
+    </div>
+    <div id="customRadio" class="hidden">
+      <label for="radioCustom">Custom radio: frequency, bandwidth, spreading factor, coding rate</label>
+      <input id="radioCustom" type="text" placeholder="910.525,62.5,7,5">
+    </div>
+    <p class="hint">Use exactly what your local mesh uses. Current: <span id="curRadio">unknown</span>. Radio changes apply after a reboot, which this page does for you.</p>
+
+    <label for="chanName">Test channel</label>
+    <div class="row">
+      <select id="chanKind">
+        <option value="hash">Hashtag channel (name starts with #)</option>
+        <option value="key">Private channel (secret key)</option>
+      </select>
+      <input id="chanName" type="text" maxlength="15" placeholder="#mytest">
+    </div>
+    <p class="hint" id="chanHint">Type the channel name exactly as it appears in the MeshCore app, including the #. Hashtag channel keys come from the name, so anyone who knows the name can join.</p>
+    <p class="key" id="chanKey"></p>
+
+    <label for="trigger">Extra trigger word (optional)</label>
+    <input id="trigger" type="text" maxlength="15" placeholder="e.g. radiocheck">
+    <p class="hint">The bot always answers <code>test</code>, <code>ping</code>, <code>path</code> and <code>help</code>, but only when that word is the whole message. You can add one more word here.</p>
+
+    <label for="botName">Name shown in replies (optional)</label>
+    <input id="botName" type="text" maxlength="16" placeholder="uses the node name">
+
+    <label class="check"><input id="botOn" type="checkbox" checked><span><b>Bot on</b>Answer test messages on the channel above.</span></label>
+    <label class="check"><input id="snrOn" type="checkbox" checked><span><b>Include signal (SNR)</b>Shows how well the bot heard the last hop.</span></label>
+    <label class="check"><input id="heardOn" type="checkbox" checked><span><b>List every route ("heard via")</b>When a test arrives by more than one route, list each route's last repeater and its signal.</span></label>
+    <label class="check"><input id="namesOn" type="checkbox" checked><span><b>Show repeater names</b>Use names learned from repeater announcements instead of hex codes. Names fill in as repeaters announce themselves, which can take up to a day.</span></label>
+    <label class="check"><input id="yieldOn" type="checkbox" checked><span><b>Be polite to other bots</b>If another bot already answered, stay quiet.</span></label>
+    <label class="check"><input id="repeatOn" type="checkbox"><span><b>Also work as a repeater</b>Leave off for a bot only. Turn on only if your mesh wants another repeater here.</span></label>
+
+    <details>
+      <summary>Advanced</summary>
+      <label for="cooldown">Per-person cooldown (seconds)</label>
+      <input id="cooldown" type="number" min="0" max="3600" value="30">
+      <p class="hint">One reply per person in this window. 0 turns it off. The bot never replies more than once every 5 seconds, whatever this is set to.</p>
+    </details>
+
+    <p>Reply preview:</p>
+    <div class="preview" id="preview"></div>
+
+    <div class="actions">
+      <button id="save" disabled>Save to node</button>
+      <button id="refresh" class="secondary" disabled>Reload from node</button>
+      <span id="saveStatus" class="status"></span>
+    </div>
+  </section>
+
+  <section>
+    <h2><span class="step">4</span> Try it</h2>
+    <p class="hint">From your own phone or companion node, send <code>test</code> on the test channel. Within a few seconds you should get a reply like the preview above. Ask your local mesh group before you leave a bot running on a shared channel.</p>
+    <details>
+      <summary>Console log</summary>
+      <pre id="log"></pre>
+      <div class="row">
+        <input id="rawCmd" type="text" placeholder="send a raw CLI command, e.g. bot">
+        <button id="sendRaw" class="secondary" disabled>Send</button>
+      </div>
+    </details>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  if (!('serial' in navigator)) $('nosupport').classList.remove('hidden');
+
+  // ---------- firmware picker
+  $('board').addEventListener('change', () => {
+    $('installer').setAttribute('manifest', 'firmware/' + $('board').value + '.json');
+  });
+
+  // ---------- serial CLI
+  let port = null, reader = null, writer = null, buf = '', waiter = null;
+  const log = (s) => { const el = $('log'); el.textContent += s; el.scrollTop = el.scrollHeight; };
+
+  async function readLoop() {
+    const dec = new TextDecoder();
+    while (port && port.readable) {
+      reader = port.readable.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          const text = dec.decode(value, { stream: true });
+          log(text);
+          buf += text;
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i).replace(/\r$/, '');
+            buf = buf.slice(i + 1);
+            const m = line.match(/^\s*-> (.*)$/);
+            if (m && waiter) { const w = waiter; waiter = null; w(m[1]); }
+          }
+        }
+      } catch (e) { /* port lost */ }
+      finally { reader.releaseLock(); }
+      break;
+    }
+  }
+
+  // Send one command and wait for its "  -> reply" line.
+  async function cmd(line, timeoutMs = 2500) {
+    if (!writer) throw new Error('not connected');
+    const p = new Promise((resolve) => {
+      const t = setTimeout(() => { if (waiter === done) waiter = null; resolve(null); }, timeoutMs);
+      const done = (r) => { clearTimeout(t); resolve(r); };
+      waiter = done;
+    });
+    await writer.write(new TextEncoder().encode(line + '\r'));
+    return p;
+  }
+  const val = (r) => (r || '').replace(/^>\s*/, '').trim();
+
+  function setConnected(on, msg, cls) {
+    $('connStatus').textContent = msg;
+    $('connStatus').className = 'status ' + (cls || '');
+    $('connect').classList.toggle('hidden', on);
+    $('disconnect').classList.toggle('hidden', !on);
+    for (const id of ['save', 'refresh', 'sendRaw']) $(id).disabled = !on;
+  }
+
+  $('connect').addEventListener('click', async () => {
+    try {
+      port = await navigator.serial.requestPort();
+      await port.open({ baudRate: 115200 });
+      writer = port.writable.getWriter();
+      readLoop();
+      setConnected(true, 'Connected. Reading settings…');
+      await new Promise((r) => setTimeout(r, 400));
+      await cmd('', 800);   // flush any half-typed line
+      await loadFromNode();
+    } catch (e) {
+      setConnected(false, 'Could not connect: ' + e.message, 'bad');
+    }
+  });
+
+  $('disconnect').addEventListener('click', disconnect);
+  async function disconnect() {
+    try { if (reader) await reader.cancel(); } catch (e) {}
+    try { if (writer) { writer.releaseLock(); } } catch (e) {}
+    try { if (port) await port.close(); } catch (e) {}
+    port = reader = writer = null;
+    setConnected(false, 'Not connected');
+  }
+
+  // ---------- read current settings
+  let current = {};
+  async function loadFromNode() {
+    const bot = await cmd('bot');
+    if (!bot || !bot.startsWith('bot:')) {
+      setConnected(true, 'Connected, but this node does not answer the "bot" command. Flash the test bot firmware first (step 1).', 'bad');
+      return;
+    }
+    current.name = val(await cmd('get name'));
+    current.radio = val(await cmd('get radio'));
+    current.tx = val(await cmd('get tx'));
+    current.repeat = val(await cmd('get repeat'));
+    const f = Object.fromEntries(bot.slice(4).split(',').map((s) => s.trim()).map((s) => {
+      const sp = s.indexOf(' '); return [s.slice(0, sp), s.slice(sp + 1)];
+    }).filter(([k]) => k));
+    current.bot = f;
+
+    $('nodeName').value = current.name || '';
+    $('curRadio').textContent = current.radio || 'unknown';
+    const opt = [...$('preset').options].find((o) => o.value && o.value !== 'custom' && sameRadio(o.value, current.radio));
+    $('preset').value = opt ? opt.value : '';
+    $('txPower').value = /^\d+$/.test(current.tx) ? current.tx : '';
+    $('repeatOn').checked = current.repeat === 'on';
+    $('botOn').checked = f.bot === 'on';
+    $('botName').value = f.name && f.name !== '(node)' ? f.name : '';
+    $('trigger').value = f.trigger && f.trigger !== '(none)' ? f.trigger : '';
+    $('snrOn').checked = f.snr !== 'off';
+    $('heardOn').checked = f.heard !== 'off';
+    $('namesOn').checked = f.names !== 'off';
+    $('yieldOn').checked = f.yield !== 'off';
+    $('cooldown').value = parseInt(f.cooldown || '30', 10);
+    const chanSet = f.chan && f.chan !== '(none)';
+    $('saveStatus').textContent = chanSet ? 'A channel is already set (' + f.chan + '). Leave the channel box empty to keep it.' : '';
+    $('saveStatus').className = 'status';
+    setConnected(true, 'Connected to ' + (current.name || 'node'), 'ok');
+    updatePreview(); updateKey();
+  }
+  $('refresh').addEventListener('click', loadFromNode);
+
+  function sameRadio(a, b) {
+    const pa = (a || '').split(',').map(Number), pb = (b || '').split(',').map(Number);
+    return pa.length === 4 && pb.length === 4 && pa.every((x, i) => Math.abs(x - pb[i]) < 0.001);
+  }
+
+  // ---------- form helpers
+  $('preset').addEventListener('change', () => {
+    $('customRadio').classList.toggle('hidden', $('preset').value !== 'custom');
+  });
+  $('chanKind').addEventListener('change', () => {
+    const hash = $('chanKind').value === 'hash';
+    $('chanName').maxLength = hash ? 15 : 64;
+    $('chanName').placeholder = hash ? '#mytest' : '32 or 64 hex characters';
+    $('chanHint').textContent = hash
+      ? 'Type the channel name exactly as it appears in the MeshCore app, including the #. Hashtag channel keys come from the name, so anyone who knows the name can join.'
+      : 'In the MeshCore app, open the channel and share it to see its secret key (hex). Paste it here. It goes only to your node.';
+    updateKey();
+  });
+  for (const id of ['nodeName', 'botName', 'trigger', 'snrOn', 'heardOn', 'namesOn', 'chanName']) {
+    $(id).addEventListener('input', () => { updatePreview(); updateKey(); });
+  }
+
+  async function updateKey() {
+    const v = $('chanName').value.trim();
+    if ($('chanKind').value !== 'hash' || !v) { $('chanKey').textContent = ''; return; }
+    const name = v.startsWith('#') ? v : '#' + v;
+    const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(name)));
+    const hex = [...d.slice(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    $('chanKey').textContent = 'Key for ' + name + ': ' + hex + '. If the app shows a different key for this channel, it is a private channel: switch to "Private channel" and paste the app\'s key.';
+  }
+
+  function updatePreview() {
+    const nm = $('botName').value.trim() || $('nodeName').value.trim() || 'TestBot';
+    const snr = $('snrOn').checked ? ' snr 6.5' : '';
+    const t = $('trigger').value.trim().toLowerCase();
+    const names = $('namesOn').checked;
+    const path = names ? 'Downtown > Ridge Top' : '1A2B 5438';
+    const heard = $('heardOn').checked ? '\n      heard 2x: ' + (names ? 'Ridge Top' : '5438') + ' 6.5, ' + (names ? 'Hospital' : 'A8B4') + ' -2' : '';
+    $('preview').textContent = 'You:  ' + (t || 'test') + '\nBot:  ' + nm + ': @[You] 2h' + snr + '\n      ' + path + heard;
+  }
+  updatePreview();
+
+  // ---------- validate + save
+  function fail(msg) { $('saveStatus').textContent = msg; $('saveStatus').className = 'status bad'; return null; }
+
+  function buildCommands() {
+    const out = [];
+    let reboot = false;
+    const name = $('nodeName').value.trim();
+    if (name && name !== current.name) {
+      if (/[,]/.test(name)) return fail('Node name cannot contain a comma.');
+      out.push('set name ' + name);
+    }
+    const pw = $('adminPw').value;
+    if (pw) {
+      if (pw.length > 15 || /\s/.test(pw)) return fail('Password: up to 15 characters, no spaces.');
+      out.push('password ' + pw);
+    }
+    let radio = $('preset').value;
+    if (radio === 'custom') {
+      radio = $('radioCustom').value.replace(/\s/g, '');
+      if (!/^\d+(\.\d+)?,\d+(\.\d+)?,\d+,\d+$/.test(radio)) return fail('Custom radio must look like 910.525,62.5,7,5');
+    }
+    if (radio && !sameRadio(radio, current.radio)) { out.push('set radio ' + radio); reboot = true; }
+    const tx = $('txPower').value.trim();
+    if (tx && tx !== current.tx) {
+      if (!/^\d+$/.test(tx) || +tx < 1 || +tx > 30) return fail('Transmit power must be 1 to 30 dBm.');
+      out.push('set tx ' + tx);
+    }
+    const rep = $('repeatOn').checked ? 'on' : 'off';
+    if (rep !== current.repeat) out.push('set repeat ' + rep);
+
+    const ch = $('chanName').value.trim();
+    if (ch) {
+      if ($('chanKind').value === 'hash') {
+        const nmc = ch.startsWith('#') ? ch : '#' + ch;
+        if (nmc.length < 2 || nmc.length > 15 || /[\s,="]/.test(nmc)) return fail('Channel name: up to 14 characters after the #, no spaces or commas.');
+        out.push('bot chan ' + nmc);
+      } else {
+        const hex = ch.replace(/\s/g, '');
+        if (!/^([0-9a-fA-F]{32}|[0-9a-fA-F]{64})$/.test(hex)) return fail('The key must be 32 or 64 hex characters.');
+        out.push('bot chan ' + hex);
+      }
+    } else if (!current.bot || current.bot.chan === '(none)') {
+      if ($('botOn').checked) return fail('Enter the test channel.');
+    }
+    const bn = $('botName').value.trim();
+    if (bn) {
+      if (bn.length > 16 || /\s/.test(bn)) return fail('Reply name: up to 16 characters, no spaces.');
+      out.push('bot name ' + bn);
+    } else if (current.bot && current.bot.name !== '(node)') out.push('bot name');
+    const tr = $('trigger').value.trim();
+    if (tr) {
+      if (!/^[A-Za-z0-9!?\-_.#/]{1,15}$/.test(tr)) return fail('Trigger: one word, up to 15 letters or numbers.');
+      out.push('bot trigger ' + tr);
+    } else out.push('bot trigger off');
+    out.push('bot snr ' + ($('snrOn').checked ? 'on' : 'off'));
+    out.push('bot heard ' + ($('heardOn').checked ? 'on' : 'off'));
+    out.push('bot names ' + ($('namesOn').checked ? 'on' : 'off'));
+    out.push('bot yield ' + ($('yieldOn').checked ? 'on' : 'off'));
+    const cd = parseInt($('cooldown').value, 10);
+    if (!(cd >= 0 && cd <= 3600)) return fail('Cooldown must be 0 to 3600 seconds.');
+    out.push('bot cooldown ' + cd);
+    out.push('bot ' + ($('botOn').checked ? 'on' : 'off'));
+    return { out, reboot };
+  }
+
+  $('save').addEventListener('click', async () => {
+    const plan = buildCommands();
+    if (!plan) return;
+    $('save').disabled = true;
+    $('saveStatus').className = 'status';
+    const errors = [];
+    for (const c of plan.out) {
+      $('saveStatus').textContent = 'Sending: ' + c.replace(/^password .*/, 'password ••••');
+      const r = await cmd(c);
+      if (r === null || /^(err|error)/i.test(r)) errors.push(c.split(' ').slice(0, 2).join(' ') + ': ' + (r || 'no answer'));
+    }
+    $('adminPw').value = '';
+    if (errors.length) {
+      fail('Some settings failed: ' + errors.join('; '));
+      $('save').disabled = false;
+      return;
+    }
+    if (plan.reboot) {
+      $('saveStatus').textContent = 'Saved. Rebooting to apply the radio settings…';
+      await new Promise((r) => setTimeout(r, 3000));   // let the bot config save first
+      await cmd('reboot', 1000);
+      await disconnect();
+      $('saveStatus').textContent = 'Saved and rebooted. Press Connect again to check the settings.';
+      $('saveStatus').className = 'status ok';
+    } else {
+      $('saveStatus').textContent = 'Saved. Your node is ready.';
+      $('saveStatus').className = 'status ok';
+      await new Promise((r) => setTimeout(r, 3000));
+      if (port) await loadFromNode();
+      $('save').disabled = false;
+    }
+  });
+
+  $('sendRaw').addEventListener('click', async () => {
+    const c = $('rawCmd').value.trim();
+    if (!c) return;
+    const r = await cmd(c);
+    if (r === null) log('\n(no reply)\n');
+    $('rawCmd').value = '';
+  });
+})();
+</script>
+</body>
+</html>

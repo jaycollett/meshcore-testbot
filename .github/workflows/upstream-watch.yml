@@ -1,0 +1,35 @@
+name: Watch upstream MeshCore releases
+
+# Weekly: if MeshCore has published a repeater release newer than the one
+# this tree is based on (UPSTREAM_BASE below), open an issue once.
+
+on:
+  schedule:
+    - cron: '17 13 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  UPSTREAM_BASE: repeater-v1.19.0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Compare with the latest upstream repeater release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh api 'repos/meshcore-dev/MeshCore/releases?per_page=30' \
+            --jq '[.[] | select(.prerelease == false and (.tag_name | startswith("repeater-v")))][0].tag_name')
+          echo "base=$UPSTREAM_BASE latest=$latest"
+          if [ -z "$latest" ] || [ "$latest" = "$UPSTREAM_BASE" ]; then exit 0; fi
+          title="Upstream MeshCore $latest is out (based on $UPSTREAM_BASE)"
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq length)
+          if [ "$open" = "0" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "MeshCore published $latest. Rebase the test bot commits onto it, run the unit tests and the firmware builds, then update UPSTREAM_BASE in .github/workflows/upstream-watch.yml."
+          fi

@@ -1,0 +1,104 @@
+// ChatBotConfig.h — tunables and persisted record for the simple_repeater chat
+// bot. Fork-owned; see BOT.md for the user-facing behaviour.
+
+#ifndef _CHAT_BOT_CONFIG_H
+#define _CHAT_BOT_CONFIG_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define BOT_CFG_FILE          "/bot_cfg"
+#define BOT_CFG_MAGIC         "BOTC"
+#define BOT_CFG_VERSION       3   // v1 and v2 records still load
+
+#define BOT_NAME_MAX          16   // reply name, NUL not included
+#define BOT_TRIGGER_MAX       15   // custom trigger word, NUL not included
+
+// One reply maximum per BOT_MIN_INTERVAL_MS; MyMesh owns the RNG that spaces
+// the actual transmission inside BOT_REPLY_DELAY_*.
+#ifndef BOT_MIN_INTERVAL_MS
+#define BOT_MIN_INTERVAL_MS   5000
+#endif
+#ifndef BOT_REPLY_DELAY_MIN_MS
+#define BOT_REPLY_DELAY_MIN_MS 1000
+#endif
+#ifndef BOT_REPLY_DELAY_MAX_MS
+#define BOT_REPLY_DELAY_MAX_MS 3000
+#endif
+
+// Per-sender cooldown: the same sender name gets at most one reply per window.
+// Runtime-settable (`bot cooldown <s>`); this is the default for new configs.
+#ifndef BOT_DEFAULT_COOLDOWN_S
+#define BOT_DEFAULT_COOLDOWN_S 30
+#endif
+#define BOT_COOLDOWN_MAX_S    3600
+#define BOT_RECENT_SENDERS    8    // sender names remembered for the cooldown
+
+// Option bits in the v2 record.
+#define BOT_OPT_SNR           0x01 // append last-hop SNR to ping/test replies
+#define BOT_OPT_YIELD         0x02 // drop a queued reply if another bot answers first
+#define BOT_OPT_HEARD         0x04 // list every copy of the request heard (last hop + SNR)
+#define BOT_OPT_NAMES         0x08 // show repeater names (learned from adverts) instead of hex
+#define BOT_OPT_ALL           (BOT_OPT_SNR | BOT_OPT_YIELD | BOT_OPT_HEARD | BOT_OPT_NAMES)
+#define BOT_DEFAULT_OPTS      BOT_OPT_ALL
+
+// "Heard via": copies of channel packets remembered for the reply.
+#define BOT_HEARD_RING        24   // recent receptions on the bot channel
+#define BOT_HEARD_MAX_LIST    6    // distinct last hops listed in one reply
+
+// A group-text reply is "<ts(4)><txt_type(1)><text>"; BOT_TEXT_MAX matches
+// MAX_TEXT_LEN so the 5-byte header plus NUL still fit one packet.
+#define BOT_TEXT_MAX          160
+#define BOT_REPLY_BUF         (BOT_TEXT_MAX + 6)
+
+// Persisted record: magic + version + enabled + name + PSK length + PSK, then
+// (v2) option bits + cooldown, then a trailing CRC-16 over the payload. The
+// channel name is deliberately NOT stored: it is only a command-time input to
+// the key derivation.
+struct BotCfgRecordV1 {
+  char     magic[4];                //  0  "BOTC"
+  uint8_t  version;                 //  4  1
+  uint8_t  enabled;                 //  5
+  char     name[BOT_NAME_MAX + 1];  //  6  17 B
+  uint8_t  psk_len;                 // 23  0 (no channel), 16 or 32
+  uint8_t  psk[32];                 // 24  zero-padded
+};                                   // = 56 B
+#define BOT_CFG_V1_PAYLOAD_BYTES 56
+#define BOT_CFG_V1_RECORD_BYTES  58
+static_assert(sizeof(BotCfgRecordV1) == BOT_CFG_V1_PAYLOAD_BYTES,
+              "the v1 bot config record is frozen at 56 bytes");
+
+struct BotCfgRecordV2 {
+  char     magic[4];                //  0  "BOTC"
+  uint8_t  version;                 //  4  2
+  uint8_t  enabled;                 //  5
+  char     name[BOT_NAME_MAX + 1];  //  6  17 B
+  uint8_t  psk_len;                 // 23  0 (no channel), 16 or 32
+  uint8_t  psk[32];                 // 24  zero-padded
+  uint8_t  opts;                    // 56  BOT_OPT_* bits
+  uint8_t  reserved;                // 57  0
+  uint16_t cooldown_s;              // 58  0..BOT_COOLDOWN_MAX_S
+};                                   // = 60 B
+#define BOT_CFG_V2_PAYLOAD_BYTES 60
+#define BOT_CFG_V2_RECORD_BYTES  62
+static_assert(sizeof(BotCfgRecordV2) == BOT_CFG_V2_PAYLOAD_BYTES,
+              "the v2 bot config record is frozen at 60 bytes");
+
+struct BotCfgRecord {
+  char     magic[4];                //  0  "BOTC"
+  uint8_t  version;                 //  4  3
+  uint8_t  enabled;                 //  5
+  char     name[BOT_NAME_MAX + 1];  //  6  17 B
+  uint8_t  psk_len;                 // 23  0 (no channel), 16 or 32
+  uint8_t  psk[32];                 // 24  zero-padded
+  uint8_t  opts;                    // 56  BOT_OPT_* bits
+  uint8_t  reserved;                // 57  0
+  uint16_t cooldown_s;              // 58  0..BOT_COOLDOWN_MAX_S
+  char     trigger[BOT_TRIGGER_MAX + 1]; // 60  lowercase, "" = none
+};                                   // = 76 B
+#define BOT_CFG_PAYLOAD_BYTES 76
+#define BOT_CFG_RECORD_BYTES  78   // payload + 2 B CRC-16
+static_assert(sizeof(BotCfgRecord) == BOT_CFG_PAYLOAD_BYTES,
+              "the bot config record is frozen at 76 bytes");
+
+#endif // _CHAT_BOT_CONFIG_H

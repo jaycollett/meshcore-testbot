@@ -37,6 +37,7 @@
 #include <helpers/RegionMap.h>
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
+#include "ChatBot.h"
 
 #ifdef WITH_BRIDGE
 extern AbstractBridge* bridge;
@@ -97,6 +98,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   TransportKey default_scope;
   uint32_t last_read_time;
   RateLimiter discover_limiter, anon_limiter;
+  ChatBot bot;   // channel test bot (TESTBOT.md)
   uint32_t pending_discover_tag;
   unsigned long pending_discover_until;
   bool region_load_active;
@@ -185,7 +187,16 @@ protected:
 
   void sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size);
 
+  // test bot: decrypt its channel and hand channel texts to it
+  int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channels[], int max_matches) override;
+  void onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel, uint8_t* data, size_t len) override;
+
 public:
+  // test bot reply: a flooded group text on the default scope
+  void sendBotReply(mesh::Packet* pkt, uint32_t delay_ms) {
+    sendFloodScoped(default_scope, pkt, delay_ms, _prefs.path_hash_mode + 1);
+  }
+
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);
 
   void begin(FILESYSTEM* fs);

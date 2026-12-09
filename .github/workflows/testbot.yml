@@ -1,0 +1,129 @@
+name: Test bot firmware
+
+# Unit tests on every push/PR; firmware for a few common repeater boards.
+# A GitHub release is published by pushing a tag like "testbot-v1.19.0.1", or
+# by running the workflow by hand with a release version (it creates the tag).
+
+on:
+  push:
+    branches: [main]
+    tags: ['testbot-v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Publish a release, e.g. 1.19.0.1 (tag testbot-v<version>). Leave empty to only build.'
+        required: false
+        default: ''
+      publish_page:
+        description: 'Publish the setup page to GitHub Pages without making a release.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-build-environment
+      - name: Chat bot unit tests
+        run: pio test -e native_bot -v
+
+  firmware:
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env:
+          - heltec_v4_repeater
+          - heltec_v4_tft_repeater
+          - Heltec_v3_repeater
+          - RAK_4631_repeater
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-build-environment
+      - name: Build ${{ matrix.env }}
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: FIRMWARE_VERSION="${RELEASE_VERSION:-$GIT_TAG_VERSION}" bash build.sh build-firmware ${{ matrix.env }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.env }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/testbot-v') || inputs.release_version != ''
+    needs: firmware
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${RELEASE_VERSION}" ]; then TAG="testbot-v${RELEASE_VERSION}"; fi
+          gh release create "${TAG}" out/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "${TAG}" \
+            --notes "Repeater firmware with the test bot. Flash the -merged.bin on a fresh ESP32 board, or the .uf2 on nRF52. See TESTBOT.md."
+
+  # Publishes web/index.html (flash + setup page) with this release's ESP32
+  # firmware to GitHub Pages. One-time repo setting: Settings > Pages >
+  # Source: GitHub Actions.
+  pages:
+    if: startsWith(github.ref, 'refs/tags/testbot-v') || inputs.release_version != '' || inputs.publish_page
+    needs: firmware
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Assemble site
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: |
+          VERSION="${RELEASE_VERSION:-${GITHUB_REF_NAME##*-v}}"
+          case "$GITHUB_REF" in refs/tags/*) ;; *) [ -n "$RELEASE_VERSION" ] || VERSION="main-${GITHUB_SHA::7}" ;; esac
+          mkdir -p site/firmware
+          cp web/index.html site/
+          for env in heltec_v4_repeater heltec_v4_tft_repeater Heltec_v3_repeater; do
+            bin=$(ls out/${env}-*-merged.bin | head -1)
+            cp "$bin" "site/firmware/${env}-merged.bin"
+            cat > "site/firmware/${env}.json" <<JSON
+          {
+            "name": "MeshCore Test Bot (${env})",
+            "version": "${VERSION}",
+            "new_install_prompt_erase": true,
+            "builds": [
+              { "chipFamily": "ESP32-S3", "parts": [ { "path": "${env}-merged.bin", "offset": 0 } ] }
+            ]
+          }
+          JSON
+          done
+          ls -la site site/firmware
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
