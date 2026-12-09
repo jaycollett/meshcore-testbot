@@ -237,7 +237,6 @@
       readLoop();
       setConnected(true, 'Connected. Reading settings…');
       await new Promise((r) => setTimeout(r, 400));
-      await cmd('', 800);   // flush any half-typed line
       await loadFromNode();
     } catch (e) {
       setConnected(false, 'Could not connect: ' + e.message, 'bad');
@@ -261,6 +260,9 @@
       setConnected(true, 'Connected, but this node does not answer the "bot" command. Flash the test bot firmware first (step 1).', 'bad');
       return;
     }
+    // Boards without a clock chip forget the time on every power-up; give the
+    // node this computer's time so its replies carry the right date.
+    await cmd('time ' + Math.floor(Date.now() / 1000));
     current.name = val(await cmd('get name'));
     current.radio = val(await cmd('get radio'));
     current.tx = val(await cmd('get tx'));

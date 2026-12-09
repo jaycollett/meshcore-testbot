@@ -811,8 +811,16 @@ void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::Gro
 
 // Test bot replies are ordinary flooded group texts. MyMesh owns the timestamp
 // and the RNG; ChatBot owns the text and the channel secret.
+// A node with no RTC and no GPS boots in the past; replies stamped with that
+// clock show up in apps with a nonsense date. Until the clock is set (`time`,
+// `clock sync`, GPS), stamp replies from the request's own timestamp.
+#ifndef BOT_MIN_VALID_EPOCH
+#define BOT_MIN_VALID_EPOCH 1735689600UL   // 2025-01-01
+#endif
+
 static bool botSend(void* ctx, const uint8_t* secret, uint8_t chan_hash, uint8_t radio_profile,
-                    uint32_t delay_ms, const char* text, size_t text_len) {
+                    uint32_t delay_ms, const char* text, size_t text_len,
+                    uint32_t ts_hint, uint8_t path_hash_size) {
   (void)radio_profile;
   MyMesh* m = (MyMesh*)ctx;
   mesh::GroupChannel chan;
@@ -821,6 +829,7 @@ static bool botSend(void* ctx, const uint8_t* secret, uint8_t chan_hash, uint8_t
   memcpy(chan.secret, secret, sizeof(chan.secret));
   uint8_t msg[BOT_REPLY_BUF];
   uint32_t ts = m->getRTCClock()->getCurrentTime();
+  if (ts < BOT_MIN_VALID_EPOCH && ts_hint >= BOT_MIN_VALID_EPOCH) ts = ts_hint;
   memcpy(msg, &ts, 4);
   msg[4] = 0;   // TXT_TYPE_PLAIN
   if (text_len > BOT_TEXT_MAX) text_len = BOT_TEXT_MAX;
@@ -828,7 +837,7 @@ static bool botSend(void* ctx, const uint8_t* secret, uint8_t chan_hash, uint8_t
   msg[5 + text_len] = 0;
   mesh::Packet* pkt = m->createGroupDatagram(PAYLOAD_TYPE_GRP_TXT, chan, msg, 5 + text_len);
   if (!pkt) return false;
-  m->sendBotReply(pkt, delay_ms);
+  m->sendBotReply(pkt, delay_ms, path_hash_size);
   return true;
 }
 

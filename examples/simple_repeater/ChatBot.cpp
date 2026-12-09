@@ -88,6 +88,16 @@ static void fmtSnr(char* out, size_t sz, int q) {
   else snprintf(out, sz, "%s%u.%02u", sign, whole, frac);
 }
 
+uint32_t ChatBot::tsHint() const {
+  if (pending.req_ts == 0) return 0;
+  return pending.req_ts + (uint32_t)(millis() - pending.rx_ms) / 1000u;
+}
+
+bool ChatBot::sendText(uint32_t delay_ms, const char* text, size_t len) {
+  uint8_t hs = pending.hash_size >= 1 && pending.hash_size <= 3 ? pending.hash_size : 1;
+  return send(ctx, psk, chan_hash, pending.profile, delay_ms, text, len, tsHint(), hs);
+}
+
 int ChatBot::collectHeard(HeardEntry list[BOT_HEARD_RING], int* n_out) const {
   int n = 0, copies = 0;
   if (opts & BOT_OPT_HEARD) {
@@ -133,11 +143,14 @@ void ChatBot::appendHeard(char* out, size_t out_sz) const {
 }
 
 // Append one line if it fits whole; otherwise mark the cut once with "...".
+// The first line follows the "<name>: " prefix directly (ends in a space).
 static bool addLine(char* out, size_t out_sz, const char* line, bool* cut) {
   if (*cut) return false;
-  size_t len = strlen(out), add = strlen(line) + (len ? 1 : 0);
+  size_t len = strlen(out);
+  const bool sep = len && out[len - 1] != ' ';
+  size_t add = strlen(line) + (sep ? 1 : 0);
   if (len + add + 1 <= out_sz) {
-    if (len) out[len++] = '\n';
+    if (sep) out[len++] = '\n';
     strcpy(out + len, line);
     return true;
   }
@@ -169,14 +182,17 @@ void ChatBot::sendSplit() {
     buf.add(" | snr %s", snr);
   }
   if (copies >= 2) buf.add(" | heard %dx", copies);
-  if (!send(ctx, psk, chan_hash, pending.profile, 0, first, strlen(first))) {
+  if (!sendText(0, first, strlen(first))) {
     last_reply_ms = pending.prev_reply_ms;    // a failed send leaves no rate state behind
     has_replied = pending.prev_has_replied;
     return;
   }
 
+  // Apps read a channel text as "<sender>: <text>", so the hop list carries
+  // the bot's name too; otherwise "1A2B: Downtown" would show as from "1A2B".
   char second[BOT_TEXT_MAX + 1];
-  second[0] = 0;
+  snprintf(second, sizeof(second), "%s", pending.name);
+  const size_t prefix_len = strlen(second);
   bool cut = false;
   static const char hex[] = "0123456789ABCDEF";
   if (pending.kind == BOT_PATH) {
@@ -207,7 +223,7 @@ void ChatBot::sendSplit() {
     if (n > BOT_HEARD_MAX_LIST) hb.addStr(", ...");
     addLine(second, sizeof(second), line, &cut);
   }
-  if (second[0]) send(ctx, psk, chan_hash, pending.profile, BOT_SECOND_MSG_DELAY_MS, second, strlen(second));
+  if (strlen(second) > prefix_len) sendText(BOT_SECOND_MSG_DELAY_MS, second, strlen(second));
 }
 
 void ChatBot::tick() {
@@ -220,7 +236,7 @@ void ChatBot::tick() {
     appendHeard(pending.text, sizeof(pending.text));
     pending.len = (uint16_t)strlen(pending.text);
   }
-  if (!send(ctx, psk, chan_hash, pending.profile, 0, pending.text, pending.len)) {
+  if (!sendText(0, pending.text, pending.len)) {
     // a failed send leaves no rate state behind
     last_reply_ms = pending.prev_reply_ms;
     has_replied = pending.prev_has_replied;
@@ -506,7 +522,10 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   {
     const char* nm = name[0] ? name : (node_name && node_name[0] ? node_name : "bot");
     snprintf(pending.head, sizeof(pending.head), "%s: @[%s]", nm, from);
+    snprintf(pending.name, sizeof(pending.name), "%s: ", nm);
   }
+  memcpy(&pending.req_ts, data, 4);
+  pending.rx_ms = now;
   pending.snr_q = pkt->_snr;
   pending.hash_size = pkt->getPathHashSize();
   pending.path_bytes = pkt->getPathByteLen() > MAX_PATH_SIZE ? MAX_PATH_SIZE : pkt->getPathByteLen();

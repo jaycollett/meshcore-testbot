@@ -22,9 +22,13 @@ class ChatBot {
 public:
   // Compose nothing on air: MyMesh builds the group datagram from the text.
   // Returns true iff a packet was created and queued.
+  //  ts_hint: the request's own timestamp plus the time since it arrived; the
+  //           sender uses it when its clock was never set (0 = none).
+  //  path_hash_size: flood with the requester's path hash size (1..3).
   using SendFn = bool (*)(void* ctx, const uint8_t* secret, uint8_t chan_hash,
                           uint8_t radio_profile, uint32_t delay_ms,
-                          const char* text, size_t text_len);
+                          const char* text, size_t text_len,
+                          uint32_t ts_hint, uint8_t path_hash_size);
   using JitterFn = uint32_t (*)(void* ctx);
 
 private:
@@ -55,11 +59,16 @@ private:
     // split layout needs the raw facts, composed at send time
     uint8_t kind;                     // BotReply
     char head[BOT_NAME_MAX * 2 + 8];  // "<name>: @[<sender>]"
+    char name[40];                    // "<name>: " (node names can be up to 31 chars)
     int8_t snr_q;
     uint8_t hash_size;
     uint8_t path_bytes;
     uint8_t path[MAX_PATH_SIZE];
+    uint32_t req_ts;                  // sender's timestamp from the request
+    uint32_t rx_ms;                   // millis() when the request arrived
   } pending;
+  uint32_t tsHint() const;
+  bool sendText(uint32_t delay_ms, const char* text, size_t len);
 
   struct HeardEntry { uint8_t hop[3]; uint8_t hop_len; int8_t snr_q; };
   // Copies of the pending request, one entry per distinct last hop, strongest

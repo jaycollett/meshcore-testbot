@@ -192,9 +192,11 @@ protected:
   void onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel, uint8_t* data, size_t len) override;
 
 public:
-  // test bot reply: a flooded group text on the default scope
-  void sendBotReply(mesh::Packet* pkt, uint32_t delay_ms) {
-    sendFloodScoped(default_scope, pkt, delay_ms, _prefs.path_hash_mode + 1);
+  // test bot reply: a flooded group text on the default scope, using the
+  // requester's path hash size so the reply travels like the request did
+  void sendBotReply(mesh::Packet* pkt, uint32_t delay_ms, uint8_t path_hash_size) {
+    if (path_hash_size < 1 || path_hash_size > 3) path_hash_size = _prefs.path_hash_mode + 1;
+    sendFloodScoped(default_scope, pkt, delay_ms, path_hash_size);
   }
 
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);

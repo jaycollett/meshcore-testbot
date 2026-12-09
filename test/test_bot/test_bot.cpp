@@ -40,8 +40,12 @@ struct BotTest : public ::testing::Test {
   uint32_t jitter_ms = 1500;
   bool fail_send = false;
 
+  uint32_t sent_ts_hint = 0;
+  uint8_t sent_hash_size = 0;
+
   static bool sendFn(void* ctx, const uint8_t* secret, uint8_t hash, uint8_t profile,
-                     uint32_t delay, const char* text, size_t len) {
+                     uint32_t delay, const char* text, size_t len,
+                     uint32_t ts_hint, uint8_t path_hash_size) {
     BotTest* self = (BotTest*)ctx;
     self->sends++;
     if (self->fail_send) return false;
@@ -50,6 +54,8 @@ struct BotTest : public ::testing::Test {
     self->sent_profile = profile;
     self->sent_delay = delay;
     self->sent_text.assign(text, len);
+    self->sent_ts_hint = ts_hint;
+    self->sent_hash_size = path_hash_size;
     self->all_sent.push_back({ self->sent_text, delay });
     return true;
   }
@@ -1093,7 +1099,7 @@ TEST_F(BotTest, SplitLayoutSummaryThenOneHopPerLine) {
   ASSERT_EQ(all_sent.size(), 2u);
   EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 3 hops | snr 6.5 | heard 2x");
   EXPECT_EQ(all_sent[0].second, 0u);
-  EXPECT_EQ(all_sent[1].first, "1A2B: Downtown\n5438: Ridge Top\n9999\nheard: 9999 6.5, A8B4 -2");
+  EXPECT_EQ(all_sent[1].first, "NodeName: 1A2B: Downtown\n5438: Ridge Top\n9999\nheard: 9999 6.5, A8B4 -2");
   EXPECT_EQ(all_sent[1].second, (uint32_t)BOT_SECOND_MSG_DELAY_MS);
 }
 
@@ -1115,7 +1121,7 @@ TEST_F(BotTest, SplitLayoutDirectAndPingSendOneMessage) {
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "test", 1, { 0x54 });
   EXPECT_EQ(all_sent[all_sent.size() - 2].first, "NodeName: @[Alice] | 1 hop | snr 10");
-  EXPECT_EQ(all_sent.back().first, "54");
+  EXPECT_EQ(all_sent.back().first, "NodeName: 54");
 }
 
 TEST_F(BotTest, SplitLayoutLongPathIsCutWithEllipsis) {
@@ -1131,7 +1137,7 @@ TEST_F(BotTest, SplitLayoutLongPathIsCutWithEllipsis) {
   }
   feed("Alice", "test", 2, longpath);
   ASSERT_EQ(all_sent.size(), 2u);
-  EXPECT_EQ(all_sent[1].first.substr(0, 25), "0001: Name00\n0203: Name02");
+  EXPECT_EQ(all_sent[1].first.substr(0, 35), "NodeName: 0001: Name00\n0203: Name02");
   EXPECT_LE(all_sent[1].first.size(), (size_t)BOT_TEXT_MAX);
   EXPECT_EQ(all_sent[1].first.substr(all_sent[1].first.size() - 4), "\n...");
   EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 32 hops");
@@ -1143,4 +1149,20 @@ TEST_F(BotTest, LayoutCli) {
   EXPECT_EQ(cli("bot layout split"), "OK - layout split");
   EXPECT_TRUE(bot.hasOption(BOT_OPT_SPLIT));
   EXPECT_EQ(cli("bot layout fancy"), "Err - usage: bot layout split|compact");
+}
+
+TEST_F(BotTest, RepliesCarryRequestTimestampHintAndHashSize) {
+  arm();
+  // feedRaw stamps ts=12345 into the request
+  g_mock_millis = 10000;
+  jitter_ms = 3000;
+  feedRaw("Alice", "test", 3, { 1, 2, 3 });
+  g_mock_millis += 3000;
+  bot.tick();
+  ASSERT_EQ(sends, 1);
+  EXPECT_EQ(sent_ts_hint, 12345u + 3u);
+  EXPECT_EQ(sent_hash_size, 3);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test");              // direct request: size 2 (fixture default)
+  EXPECT_EQ(sent_hash_size, 2);
 }

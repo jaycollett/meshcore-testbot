@@ -170,6 +170,16 @@ answered. No other state is persisted.
 - **Adverts**: fresh installs send no 2-minute zero-hop adverts; flood adverts
   still go out every `flood.advert.interval` hours.
 - **Remote admin**: every `bot` command also works from a remote admin login.
+- **Timestamps**: a board with no clock chip boots with a date in the past.
+  Until the clock is set (`time <epoch>`, `clock sync`, GPS, or the setup
+  page, which sets it on every connect), replies are stamped from the
+  request's own timestamp so apps show the right time.
+- **Path hash size**: replies flood with the requester's path hash size
+  (1, 2 or 3 bytes), so they travel the way the request did whatever this
+  node's own `path.hash.mode` is.
+- **Split layout sender**: the hop-list message starts with the bot's name
+  (`TestBot: 1A2B: Downtown`), because apps show the text before the first
+  `: ` as the sender.
 
 ## Limits
 
