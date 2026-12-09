@@ -127,6 +127,8 @@
 
     <label class="check"><input id="botOn" type="checkbox" checked><span><b>Bot on</b>Answer test messages on the channel above.</span></label>
     <label class="check"><input id="snrOn" type="checkbox" checked><span><b>Include signal (SNR)</b>Shows how well the bot heard the last hop.</span></label>
+    <label class="check"><input id="heardOn" type="checkbox" checked><span><b>List every route ("heard via")</b>When a test arrives by more than one route, list each route's last repeater and its signal.</span></label>
+    <label class="check"><input id="namesOn" type="checkbox" checked><span><b>Show repeater names</b>Use names learned from repeater announcements instead of hex codes. Names fill in as repeaters announce themselves, which can take up to a day.</span></label>
     <label class="check"><input id="yieldOn" type="checkbox" checked><span><b>Be polite to other bots</b>If another bot already answered, stay quiet.</span></label>
     <label class="check"><input id="repeatOn" type="checkbox"><span><b>Also work as a repeater</b>Leave off for a bot only. Turn on only if your mesh wants another repeater here.</span></label>
 
@@ -272,6 +274,8 @@
     $('botName').value = f.name && f.name !== '(node)' ? f.name : '';
     $('trigger').value = f.trigger && f.trigger !== '(none)' ? f.trigger : '';
     $('snrOn').checked = f.snr !== 'off';
+    $('heardOn').checked = f.heard !== 'off';
+    $('namesOn').checked = f.names !== 'off';
     $('yieldOn').checked = f.yield !== 'off';
     $('cooldown').value = parseInt(f.cooldown || '30', 10);
     const chanSet = f.chan && f.chan !== '(none)';
@@ -300,7 +304,7 @@
       : 'In the MeshCore app, open the channel and share it to see its secret key (hex). Paste it here. It goes only to your node.';
     updateKey();
   });
-  for (const id of ['nodeName', 'botName', 'trigger', 'snrOn', 'chanName']) {
+  for (const id of ['nodeName', 'botName', 'trigger', 'snrOn', 'heardOn', 'namesOn', 'chanName']) {
     $(id).addEventListener('input', () => { updatePreview(); updateKey(); });
   }
 
@@ -317,7 +321,10 @@
     const nm = $('botName').value.trim() || $('nodeName').value.trim() || 'TestBot';
     const snr = $('snrOn').checked ? ' snr 6.5' : '';
     const t = $('trigger').value.trim().toLowerCase();
-    $('preview').textContent = 'You:  ' + (t || 'test') + '\nBot:  ' + nm + ': @[You] 2h' + snr + '\n      1A2B 5438';
+    const names = $('namesOn').checked;
+    const path = names ? 'Downtown > Ridge Top' : '1A2B 5438';
+    const heard = $('heardOn').checked ? '\n      heard 2x: ' + (names ? 'Ridge Top' : '5438') + ' 6.5, ' + (names ? 'Hospital' : 'A8B4') + ' -2' : '';
+    $('preview').textContent = 'You:  ' + (t || 'test') + '\nBot:  ' + nm + ': @[You] 2h' + snr + '\n      ' + path + heard;
   }
   updatePreview();
 
@@ -376,6 +383,8 @@
       out.push('bot trigger ' + tr);
     } else out.push('bot trigger off');
     out.push('bot snr ' + ($('snrOn').checked ? 'on' : 'off'));
+    out.push('bot heard ' + ($('heardOn').checked ? 'on' : 'off'));
+    out.push('bot names ' + ($('namesOn').checked ? 'on' : 'off'));
     out.push('bot yield ' + ($('yieldOn').checked ? 'on' : 'off'));
     const cd = parseInt($('cooldown').value, 10);
     if (!(cd >= 0 && cd <= 3600)) return fail('Cooldown must be 0 to 3600 seconds.');

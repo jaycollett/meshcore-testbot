@@ -1,27 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="720" height="300" viewBox="0 0 720 300" font-family="-apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif">
-  <rect x="0" y="0" width="720" height="300" rx="18" fill="#0f172a"/>
-  <!-- header -->
-  <rect x="0" y="0" width="720" height="52" rx="18" fill="#1e293b"/>
-  <rect x="0" y="34" width="720" height="18" fill="#1e293b"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="330" viewBox="0 0 760 330" font-family="-apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif">
+  <rect x="0" y="0" width="760" height="330" rx="18" fill="#0f172a"/>
+  <rect x="0" y="0" width="760" height="52" rx="18" fill="#1e293b"/>
+  <rect x="0" y="34" width="760" height="18" fill="#1e293b"/>
   <circle cx="34" cy="26" r="12" fill="#22c55e"/>
   <text x="56" y="32" fill="#e2e8f0" font-size="17" font-weight="600">#my-test-channel</text>
-  <text x="700" y="32" fill="#94a3b8" font-size="13" text-anchor="end">MeshCore</text>
+  <text x="740" y="32" fill="#94a3b8" font-size="13" text-anchor="end">MeshCore</text>
   <!-- you -->
-  <rect x="560" y="76" width="130" height="44" rx="14" fill="#2563eb"/>
-  <text x="625" y="104" fill="#fff" font-size="18" text-anchor="middle" font-weight="600">test</text>
-  <text x="690" y="138" fill="#64748b" font-size="12" text-anchor="end">You · 9:41 PM</text>
+  <rect x="600" y="72" width="130" height="44" rx="14" fill="#2563eb"/>
+  <text x="665" y="100" fill="#fff" font-size="18" text-anchor="middle" font-weight="600">test</text>
+  <text x="730" y="134" fill="#64748b" font-size="12" text-anchor="end">You · 9:41 PM</text>
   <!-- bot -->
-  <rect x="30" y="156" width="440" height="86" rx="14" fill="#1e293b" stroke="#334155"/>
-  <text x="50" y="186" fill="#e2e8f0" font-size="17"><tspan font-weight="700" fill="#22c55e">TestBot:</tspan> @[You] <tspan font-weight="700">2h</tspan> snr <tspan font-weight="700">6.5</tspan></text>
-  <text x="50" y="218" fill="#cbd5e1" font-size="16" font-family="ui-monospace, Menlo, Consolas, monospace">1A2B 5438</text>
-  <text x="30" y="262" fill="#64748b" font-size="12">TestBot · 2 seconds later</text>
+  <rect x="30" y="150" width="470" height="122" rx="14" fill="#1e293b" stroke="#334155"/>
+  <text x="50" y="180" fill="#e2e8f0" font-size="17"><tspan font-weight="700" fill="#22c55e">TestBot:</tspan> @[You] <tspan font-weight="700">2h</tspan> snr <tspan font-weight="700">6.5</tspan></text>
+  <text x="50" y="212" fill="#cbd5e1" font-size="16">Downtown &gt; Ridge Top</text>
+  <text x="50" y="244" fill="#cbd5e1" font-size="16">heard 2x: Ridge Top 6.5, Hospital -2</text>
+  <text x="30" y="294" fill="#64748b" font-size="12">TestBot · 2 seconds later</text>
   <!-- legend -->
   <g font-size="13">
-    <text x="492" y="176" fill="#e2e8f0" font-weight="700">2h</text>
-    <text x="530" y="176" fill="#94a3b8">hops it took</text>
-    <text x="492" y="200" fill="#e2e8f0" font-weight="700">snr</text>
-    <text x="530" y="200" fill="#94a3b8">last-hop signal, dB</text>
-    <text x="492" y="224" fill="#e2e8f0" font-weight="700" font-family="ui-monospace, Menlo, Consolas, monospace">1A2B</text>
-    <text x="530" y="224" fill="#94a3b8">repeaters on the path</text>
+    <text x="522" y="176" fill="#e2e8f0" font-weight="700">2h</text>
+    <text x="566" y="176" fill="#94a3b8">hops it took</text>
+    <text x="522" y="200" fill="#e2e8f0" font-weight="700">snr</text>
+    <text x="566" y="200" fill="#94a3b8">last-hop signal, dB</text>
+    <text x="522" y="224" fill="#e2e8f0" font-weight="700">path</text>
+    <text x="566" y="224" fill="#94a3b8">repeaters, by name</text>
+    <text x="522" y="248" fill="#e2e8f0" font-weight="700">heard</text>
+    <text x="566" y="248" fill="#94a3b8">every route that</text>
+    <text x="566" y="266" fill="#94a3b8">reached the bot</text>
   </g>
 </svg>

@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./license.txt)
 
 <p align="center">
-  <img src="docs/img/testbot-chat.svg" alt="Someone sends 'test' on the channel; the bot replies with hop count, signal and path" width="720">
+  <img src="docs/img/testbot-chat.svg" alt="Someone sends 'test' on the channel; the bot replies with hop count, signal, the repeaters by name, and every route it heard" width="760">
 </p>
 
 <p align="center">
@@ -28,10 +28,13 @@ A **test bot** answers every time. Its reply tells you:
 |---|---|
 | ✅ Your message got out and reached the bot | that you got a reply at all |
 | 🔁 How many repeaters it went through | `2h` = two hops |
-| 🗺️ Which repeaters carried it | the path, e.g. `1A2B 5438` |
+| 🗺️ Which repeaters carried it, **by name** | `Downtown > Ridge Top` |
 | 📶 How strong the last hop was | `snr 6.5` (dB) |
+| 🕸️ **Every route** your test took, not just the first | `heard 2x: Ridge Top 6.5, Hospital -2` |
 
 Most MeshCore bots today are Python programs on a Raspberry Pi, with a radio attached and the whole thing kept running. This one **runs on the radio itself**. Flash a cheap board, give it power and an antenna, and leave it there.
+
+It also shows things other bots can't. A test usually reaches the bot by several routes at once. The mesh normally throws the extra copies away, but this bot **counts them first** and reports each route. You see how much redundancy you really have, not just one lucky path. And because it learns repeater names from their announcements, the path reads like `Downtown > Ridge Top` instead of `1A2B 5438`.
 
 ## How it works
 
@@ -42,8 +45,9 @@ sequenceDiagram
     participant Bot as 🤖 Test bot node
     You->>R: "test" on the test channel
     R->>Bot: relayed (path + hop count recorded)
+    R-->>Bot: more copies via other routes (counted, not discarded)
     Note over Bot: waits 1–3 s at random<br/>(drops its reply if another bot answers first)
-    Bot->>R: "@[You] 2h snr 6.5 / 1A2B 5438"
+    Bot->>R: "@[You] 2h snr 6.5 / Downtown > Ridge Top / heard 2x ..."
     R->>You: reply arrives
 ```
 
@@ -80,8 +84,8 @@ See [TESTBOT.md](./TESTBOT.md) for every option.
 
 | Message (whole message, any case) | Reply |
 |---|---|
-| `test` · `path` · `t` · `p` · `m` · `mt` · *your trigger word* | `@[You] 2h snr 6.5` + the path |
-| `ping` | `@[You] snr 6.5` |
+| `test` · `path` · `t` · `p` · `m` · `mt` · *your trigger word* | `@[You] 2h snr 6.5` + the path + every route heard |
+| `ping` | `@[You] snr 6.5` + every route heard |
 | `help` | `Commands: ping, test` |
 | anything else, including `testing 123` | *(nothing)* |
 
@@ -106,6 +110,8 @@ A bot on a shared channel spends everyone's airtime, so this one is careful:
 | Extra trigger word | none | `bot trigger <word>` |
 | Reply name | node name | `bot name <name>` |
 | Signal (SNR) in replies | on | `bot snr on\|off` |
+| List every route ("heard via") | on | `bot heard on\|off` |
+| Repeater names instead of hex | on | `bot names on\|off` |
 | Yield to other bots | on | `bot yield on\|off` |
 | Per-person cooldown | 30 s | `bot cooldown <0–3600>` |
 | Also act as a repeater | off | `set repeat on\|off` |
@@ -127,12 +133,14 @@ All of these are also in the setup page's form, and settings survive a reboot.
 
 **Why is the SNR only the "last hop"?** The bot can only measure the radio it heard directly. For a direct message (`0h`) that's you. Otherwise it's the last repeater on the path.
 
+**Why are some hops still hex codes?** Names come from repeater announcements (adverts). Many repeaters only announce across the mesh every 12 to 48 hours, so names fill in over the first day. They're saved, so they survive a reboot. A hop stays hex when two known repeaters share the same short code, because then the bot can't tell them apart.
+
 **Hashtag or private channel?** Both work. Hashtag channel keys come from the name. For a private channel, copy the hex key from the MeshCore app's channel share screen.
 
 **Can I change it remotely?** Yes. Log in to the node as an admin from the MeshCore app and use the same `bot ...` commands.
 
 ## Credits
 
-Built on [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore), whose repeater firmware introduced the on-radio chat bot ([BOT.md](./BOT.md)), and on [MeshCore](https://github.com/meshcore-dev/MeshCore) itself. This project adds the SNR reply, yield-to-other-bots, per-person cooldown, custom trigger word, bot-only default and the browser setup page. The fork's other repeater features are described in [FORK_FEATURES.md](./FORK_FEATURES.md).
+Built on [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore), whose repeater firmware introduced the on-radio chat bot ([BOT.md](./BOT.md)), and on [MeshCore](https://github.com/meshcore-dev/MeshCore) itself. This project adds "heard via" route reports, repeater names, the SNR reply, yield-to-other-bots, per-person cooldown, custom trigger word, bot-only default and the browser setup page. The fork's other repeater features are described in [FORK_FEATURES.md](./FORK_FEATURES.md).
 
 MIT licensed, like MeshCore.

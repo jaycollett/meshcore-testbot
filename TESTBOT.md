@@ -16,6 +16,10 @@ This is a fork of [jhuebert/MeshCore](https://github.com/jhuebert/MeshCore)
 [BOT.md](./BOT.md)). This tree improves that bot for shared community channels:
 
 1. **Last-hop SNR in replies** (`bot snr on|off`, default on).
+1. **"Heard via" route report** (`bot heard on|off`, default on): every copy
+   of the test that reached the bot, by last hop and signal.
+1. **Repeater names** (`bot names on|off`, default on): names learned from
+   repeater adverts replace hex codes in the path.
 2. **Yield to other bots** (`bot yield on|off`, default on). Our reply is held
    for its random 1-3 s delay; if another bot's answer to the same sender is
    heard first, ours is dropped. Two bots on one channel then cost one reply.

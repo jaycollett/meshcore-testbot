@@ -37,7 +37,14 @@
 // Option bits in the v2 record.
 #define BOT_OPT_SNR           0x01 // append last-hop SNR to ping/test replies
 #define BOT_OPT_YIELD         0x02 // drop a queued reply if another bot answers first
-#define BOT_DEFAULT_OPTS      (BOT_OPT_SNR | BOT_OPT_YIELD)
+#define BOT_OPT_HEARD         0x04 // list every copy of the request heard (last hop + SNR)
+#define BOT_OPT_NAMES         0x08 // show repeater names (learned from adverts) instead of hex
+#define BOT_OPT_ALL           (BOT_OPT_SNR | BOT_OPT_YIELD | BOT_OPT_HEARD | BOT_OPT_NAMES)
+#define BOT_DEFAULT_OPTS      BOT_OPT_ALL
+
+// "Heard via": copies of channel packets remembered for the reply.
+#define BOT_HEARD_RING        24   // recent receptions on the bot channel
+#define BOT_HEARD_MAX_LIST    6    // distinct last hops listed in one reply
 
 // A group-text reply is "<ts(4)><txt_type(1)><text>"; BOT_TEXT_MAX matches
 // MAX_TEXT_LEN so the 5-byte header plus NUL still fit one packet.

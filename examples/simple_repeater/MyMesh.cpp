@@ -699,6 +699,7 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
   mqttObserver.capture(pkt, score);
 #endif
   fleet.onHeardPacket(pkt);   // ack repeat confirmation (pre-dedup receive hook)
+  bot.onRawRx(pkt);           // test bot "heard via": every copy, before dedup
 
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 1) {
@@ -950,6 +951,15 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
     AdvertDataParser parser(app_data, app_data_len);
     if (parser.isValid() && parser.getType() == ADV_TYPE_REPEATER) { // just keep neigbouring Repeaters
       putNeighbour(id, timestamp, packet->getSNR());
+    }
+  }
+
+  // test bot: remember repeater (and room server) names for path replies
+  if (bot.isEnabled()) {
+    AdvertDataParser parser(app_data, app_data_len);
+    if (parser.isValid() && parser.hasName() &&
+        (parser.getType() == ADV_TYPE_REPEATER || parser.getType() == ADV_TYPE_ROOM)) {
+      bot.onRepeaterAdvert(id.pub_key, parser.getName());
     }
   }
 }

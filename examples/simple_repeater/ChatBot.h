@@ -14,7 +14,9 @@
 #include <helpers/IdentityStore.h>   // FILESYSTEM typedef
 #include <helpers/RegionMap.h>
 #include "ChatBotConfig.h"
+#include "CliUtil.h"
 #include "PersistUtil.h"
+#include "RepeaterNames.h"
 
 class ChatBot {
 public:
@@ -49,7 +51,26 @@ private:
     char mention[BOT_NAME_MAX + 3];   // "@[" + sender prefix, "" = cannot yield
     uint32_t prev_reply_ms;           // gate state to restore if the send fails
     bool prev_has_replied;
+    uint8_t pkt_hash[MAX_HASH_SIZE];  // identifies every copy of the request
   } pending;
+
+  // Every reception on the bot channel, duplicates included (they are seen
+  // here before the mesh drops them), so a reply can list each route.
+  struct Heard {
+    uint8_t hash[MAX_HASH_SIZE];
+    uint8_t hop[3];          // last path group, hop_len bytes; hop_len 0 = direct
+    uint8_t hop_len;
+    int8_t snr_q;            // SNR * 4
+    bool used;
+  };
+  Heard heard[BOT_HEARD_RING];
+  uint8_t heard_next;
+  void appendHeard(char* out, size_t out_sz) const;
+
+  RepeaterNames names;
+  void appendPath(CliBuf& buf, const mesh::Packet* pkt) const;
+  // hex of a hop, or its learned name when BOT_OPT_NAMES is on
+  void hopLabel(const uint8_t* hop, uint8_t len, char* out, size_t out_sz) const;
 
   struct RecentSender { uint32_t hash; uint32_t ms; bool used; };
   RecentSender recent[BOT_RECENT_SENDERS];
@@ -78,6 +99,14 @@ public:
   void onGroupData(const mesh::Packet* pkt, uint8_t type, const mesh::GroupChannel& channel,
                    const uint8_t* data, size_t len, const RegionEntry* region,
                    const char* node_name);
+
+  // Pre-dedup receive hook (MyMesh::logRx): remember copies of group packets
+  // on the bot channel. Cheap: only GRP_TXT with our channel hash is hashed.
+  void onRawRx(const mesh::Packet* pkt);
+
+  // A signature-verified repeater advert (MyMesh::onAdvertRecv).
+  void onRepeaterAdvert(const uint8_t* pub_key, const char* name);
+  RepeaterNames& getNames() { return names; }
 
   // Keyed-channel supply for core's group decryption (fleet's contract).
   int appendChannelByHash(const uint8_t* hash, mesh::GroupChannel dest[],

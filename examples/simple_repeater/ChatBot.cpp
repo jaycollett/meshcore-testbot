@@ -27,6 +27,8 @@ void ChatBot::resetToDefaults() {
   memset(recent, 0, sizeof(recent));
   yielded = 0;
   cooled = 0;
+  memset(heard, 0, sizeof(heard));
+  heard_next = 0;
   // ctx/send/jitter are wiring, not config state: a load() must not clear them
   save_flag.reset();
 }
@@ -37,15 +39,87 @@ void ChatBot::begin(FILESYSTEM* fs, void* ctx, SendFn send, JitterFn jitter) {
   this->send = send;
   this->jitter = jitter;
   load(fs);
+  names.load(fs);
+}
+
+void ChatBot::onRepeaterAdvert(const uint8_t* pub_key, const char* name) {
+  if (!enabled || !(opts & BOT_OPT_NAMES)) return;   // an idle bot writes nothing to flash
+  names.learn(pub_key, name);
 }
 
 void ChatBot::loop(FILESYSTEM* fs) {
   tick();
   if (save_flag.due()) save(fs);
+  names.loop(fs);
 }
 
 void ChatBot::cancelPending() {
   pending.active = false;
+}
+
+void ChatBot::onRawRx(const mesh::Packet* pkt) {
+  if (!enabled || psk_len == 0 || !(opts & BOT_OPT_HEARD)) return;
+  if (pkt->getPayloadType() != PAYLOAD_TYPE_GRP_TXT || pkt->payload_len < 1) return;
+  if (pkt->payload[0] != chan_hash) return;
+  Heard& h = heard[heard_next];
+  heard_next = (uint8_t)((heard_next + 1) % BOT_HEARD_RING);
+  pkt->calculatePacketHash(h.hash);
+  uint8_t size = pkt->getPathHashSize();
+  uint8_t bytes = pkt->getPathByteLen();
+  if (size > sizeof(h.hop)) size = sizeof(h.hop);
+  if (bytes == 0 || bytes > MAX_PATH_SIZE || bytes < size) {
+    h.hop_len = 0;
+  } else {
+    memcpy(h.hop, &pkt->path[bytes - size], size);
+    h.hop_len = size;
+  }
+  h.snr_q = pkt->_snr;
+  h.used = true;
+}
+
+static void fmtSnr(char* out, size_t sz, int q) {
+  const char* sign = q < 0 ? "-" : "";
+  unsigned a = (unsigned)(q < 0 ? -q : q);
+  unsigned whole = a / 4, frac = (a % 4) * 25;
+  if (frac == 0) snprintf(out, sz, "%s%u", sign, whole);
+  else if (frac % 10 == 0) snprintf(out, sz, "%s%u.%u", sign, whole, frac / 10);
+  else snprintf(out, sz, "%s%u.%02u", sign, whole, frac);
+}
+
+// "\nheard 3x: 5438 6.5, A8B4 -2, direct 9" -- one entry per distinct last
+// hop (best SNR kept), strongest first. Nothing when only one copy arrived:
+// the first line already says everything.
+void ChatBot::appendHeard(char* out, size_t out_sz) const {
+  struct Entry { uint8_t hop[3]; uint8_t hop_len; int8_t snr_q; };
+  Entry list[BOT_HEARD_RING];
+  int n = 0, copies = 0;
+  for (const Heard& h : heard) {
+    if (!h.used || memcmp(h.hash, pending.pkt_hash, MAX_HASH_SIZE) != 0) continue;
+    copies++;
+    int j = 0;
+    for (; j < n; j++) {
+      if (list[j].hop_len == h.hop_len && memcmp(list[j].hop, h.hop, h.hop_len) == 0) break;
+    }
+    if (j == n) { memcpy(list[n].hop, h.hop, 3); list[n].hop_len = h.hop_len; list[n].snr_q = h.snr_q; n++; }
+    else if (h.snr_q > list[j].snr_q) list[j].snr_q = h.snr_q;
+  }
+  if (copies < 2) return;
+  for (int a = 1; a < n; a++) {               // insertion sort, strongest first
+    Entry e = list[a]; int b = a - 1;
+    while (b >= 0 && list[b].snr_q < e.snr_q) { list[b + 1] = list[b]; b--; }
+    list[b + 1] = e;
+  }
+  size_t len = strlen(out);
+  CliBuf buf(out + len, out_sz - len);
+  buf.add("\nheard %dx:", copies);
+  for (int i = 0; i < n && i < BOT_HEARD_MAX_LIST; i++) {
+    char hop[RNAMES_NAME_MAX + 8];
+    hopLabel(list[i].hop, list[i].hop_len, hop, sizeof(hop));
+    char snr[12];
+    fmtSnr(snr, sizeof(snr), list[i].snr_q);
+    buf.add("%s %s %s", i ? "," : "", hop, snr);
+  }
+  if (n > BOT_HEARD_MAX_LIST) buf.addStr(", ...");
 }
 
 void ChatBot::tick() {
@@ -53,6 +127,10 @@ void ChatBot::tick() {
   if ((int32_t)(millis() - pending.due_ms) < 0) return;
   pending.active = false;
   if (!enabled || psk_len == 0 || send == NULL) return;
+  if (opts & BOT_OPT_HEARD) {
+    appendHeard(pending.text, sizeof(pending.text));
+    pending.len = (uint16_t)strlen(pending.text);
+  }
   if (!send(ctx, psk, chan_hash, pending.profile, 0, pending.text, pending.len)) {
     // a failed send leaves no rate state behind
     last_reply_ms = pending.prev_reply_ms;
@@ -207,18 +285,40 @@ static void sanitizeSender(const char* in, char* out) {
 
 // One hex group per hop, sized by the sender's path hash size. An empty path
 // is "direct". A long list goes through CliBuf's marked cut.
-static void appendPath(CliBuf& buf, const mesh::Packet* pkt) {
+void ChatBot::hopLabel(const uint8_t* hop, uint8_t len, char* out, size_t out_sz) const {
+  if (len == 0) { snprintf(out, out_sz, "direct"); return; }
+  if (opts & BOT_OPT_NAMES) {
+    const char* nm = names.lookup(hop, len);
+    if (nm) { snprintf(out, out_sz, "%s", nm); return; }
+  }
+  static const char hex[] = "0123456789ABCDEF";
+  size_t n = 0;
+  for (uint8_t k = 0; k < len && n + 2 < out_sz; k++) {
+    out[n++] = hex[hop[k] >> 4];
+    out[n++] = hex[hop[k] & 0x0F];
+  }
+  out[n] = 0;
+}
+
+// The path as hex groups ("1A2B 5438"), or with names on, names where known
+// joined by " > " ("Downtown > 5438 > Ridge Top"). A long path goes through
+// CliBuf's marked cut.
+void ChatBot::appendPath(CliBuf& buf, const mesh::Packet* pkt) const {
   uint8_t size = pkt->getPathHashSize();
   uint8_t bytes = pkt->getPathByteLen();
   if (bytes == 0) { buf.addStr("direct"); return; }
   if (bytes > MAX_PATH_SIZE) bytes = MAX_PATH_SIZE;
-  static const char hex[] = "0123456789ABCDEF";
+  const bool named = (opts & BOT_OPT_NAMES) && names.count() > 0;
+  const char* sep = named ? " > " : " ";
   char path[BOT_TEXT_MAX + 1];
   size_t n = 0;
-  for (uint8_t i = 0; i < bytes && n + 3 < sizeof(path); i++) {
-    if (i && i % size == 0) path[n++] = ' ';
-    path[n++] = hex[pkt->path[i] >> 4];
-    path[n++] = hex[pkt->path[i] & 0x0F];
+  for (uint8_t i = 0; i + size <= bytes && n + 1 < sizeof(path); i += size) {
+    char label[RNAMES_NAME_MAX + 8];
+    hopLabel(&pkt->path[i], size, label, sizeof(label));
+    int w = snprintf(path + n, sizeof(path) - n, "%s%s", i ? sep : "", label);
+    if (w < 0) break;
+    n += (size_t)w;
+    if (n >= sizeof(path)) { n = sizeof(path) - 1; break; }
   }
   path[n] = 0;
   buf.addCut(path, n + 1);
@@ -313,6 +413,7 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   if (has_sender && sender[0]) {
     snprintf(pending.mention, sizeof(pending.mention), "@[%.*s", BOT_NAME_MAX, sender);
   }
+  pkt->calculatePacketHash(pending.pkt_hash);
   pending.prev_reply_ms = last_reply_ms;
   pending.prev_has_replied = has_replied;
   last_reply_ms = now;
@@ -417,7 +518,7 @@ void ChatBot::load(FILESYSTEM* fs) {
   if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
   if (payload >= BOT_CFG_V2_PAYLOAD_BYTES) {
     const BotCfgRecordV2& rec = *(const BotCfgRecordV2*)raw;
-    opts = rec.opts & (BOT_OPT_SNR | BOT_OPT_YIELD);
+    opts = rec.opts & BOT_OPT_ALL;
     cooldown_s = rec.cooldown_s;
   }
   if (payload == BOT_CFG_PAYLOAD_BYTES) {
@@ -444,12 +545,12 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     if (bot.getPskLen()) snprintf(chan, sizeof(chan), "h=%02X", bot.getChanHash());
     else strcpy(chan, "(none)");
     snprintf(reply, CLI_REPLY_MAX,
-             "bot: %s, name %s, chan %s, trigger %s, snr %s, yield %s, cooldown %us, yielded %lu, cooled %lu",
+             "bot: %s, name %s, chan %s, trigger %s, snr %s, heard %s, names %s, yield %s, cooldown %us",
              bot.isEnabled() ? "on" : "off", nm, chan,
              bot.getTrigger()[0] ? bot.getTrigger() : "(none)",
-             bot.hasOption(BOT_OPT_SNR) ? "on" : "off", bot.hasOption(BOT_OPT_YIELD) ? "on" : "off",
-             (unsigned)bot.getCooldown(), (unsigned long)bot.getYielded(),
-             (unsigned long)bot.getCooled());
+             bot.hasOption(BOT_OPT_SNR) ? "on" : "off", bot.hasOption(BOT_OPT_HEARD) ? "on" : "off",
+             bot.hasOption(BOT_OPT_NAMES) ? "on" : "off", bot.hasOption(BOT_OPT_YIELD) ? "on" : "off",
+             (unsigned)bot.getCooldown());
     return;
   }
 
@@ -493,17 +594,25 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
       }
       snprintf(reply, CLI_REPLY_MAX, "OK - chan h=%02X", bot.getChanHash());
     }
-  } else if (strcmp(verb, "snr") == 0 || strcmp(verb, "yield") == 0) {
-    const bool is_snr = verb[0] == 's';
+  } else if (strcmp(verb, "stats") == 0) {
+    if (!cliNoExtra(p, reply, "Err - usage: bot stats")) return;
+    snprintf(reply, CLI_REPLY_MAX, "bot stats: yielded %lu, cooled %lu, repeater names %d",
+             (unsigned long)bot.getYielded(), (unsigned long)bot.getCooled(),
+             bot.getNames().count());
+  } else if (strcmp(verb, "snr") == 0 || strcmp(verb, "yield") == 0 || strcmp(verb, "heard") == 0 ||
+             strcmp(verb, "names") == 0) {
+    const uint8_t bit = verb[0] == 's' ? BOT_OPT_SNR : verb[0] == 'y' ? BOT_OPT_YIELD
+                      : verb[0] == 'h' ? BOT_OPT_HEARD : BOT_OPT_NAMES;
     char* arg = nextToken(&p);
-    const char* usage = is_snr ? "Err - usage: bot snr on|off" : "Err - usage: bot yield on|off";
+    char usage[40];
+    snprintf(usage, sizeof(usage), "Err - usage: bot %s on|off", verb);
     if (!cliNoExtra(p, reply, usage)) return;
     if (arg == NULL || (strcmp(arg, "on") != 0 && strcmp(arg, "off") != 0)) {
       strcpy(reply, usage);
       return;
     }
     const bool on = arg[1] == 'n';
-    bot.setOption(is_snr ? BOT_OPT_SNR : BOT_OPT_YIELD, on);
+    bot.setOption(bit, on);
     snprintf(reply, CLI_REPLY_MAX, "OK - %s %s", verb, on ? "on" : "off");
   } else if (strcmp(verb, "trigger") == 0) {
     char* arg = nextToken(&p);
@@ -531,6 +640,6 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     bot.setCooldown((uint16_t)v);
     snprintf(reply, CLI_REPLY_MAX, "OK - cooldown %us", v);
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|snr|yield|cooldown");
+    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|snr|heard|names|yield|cooldown|stats");
   }
 }
