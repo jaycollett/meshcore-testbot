@@ -1575,3 +1575,25 @@ TEST_F(GeoBotTest, SecondScreenPageShowsTheLastTestsHops) {
   ASSERT_EQ(bot.screenLines(lines, 4, 1), 2);
   EXPECT_STREQ(lines[1], "direct");
 }
+
+TEST_F(BotTest, FactoryDefaultsAnswerADirectTest) {
+  ASSERT_TRUE(bot.setChannel("#bottest"));
+  bot.setEnabled(true);
+  snr_q = 40;
+  feed("Alice", "test");
+  ASSERT_EQ(all_sent.size(), 1u);
+  EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | direct | snr 10");
+  g_mock_millis += 31000;
+  feed("Alice", "test", 2, { 0x1A, 0x2B });
+  ASSERT_EQ(all_sent.size(), 3u);
+}
+
+TEST_F(GeoBotTest, ScreenWakesWhenTheTestArrivesNotWhenTheReplyIsSent) {
+  armGeo();
+  feedRaw("Alice", "test");
+  EXPECT_TRUE(bot.takeScreenWake());      // before the reply's delay has run out
+  EXPECT_EQ(all_sent.size(), 0u);
+  deliver();
+  EXPECT_EQ(all_sent.size(), 1u);
+  EXPECT_FALSE(bot.takeScreenWake());     // nothing touches the display at transmit time
+}

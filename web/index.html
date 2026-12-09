@@ -281,6 +281,7 @@
 
   $('disconnect').addEventListener('click', disconnect);
   async function disconnect() {
+    clockSent = false;
     try { if (reader) await reader.cancel(); } catch (e) {}
     try { if (writer) { writer.releaseLock(); } } catch (e) {}
     try { if (port) await port.close(); } catch (e) {}
@@ -290,6 +291,7 @@
 
   // ---------- read current settings
   let current = {};
+  let clockSent = false;   // once per connection: the node refuses a time that is not later
   async function loadFromNode() {
     const bot = await cmd('bot');
     if (!bot || !bot.startsWith('bot:')) {
@@ -298,7 +300,7 @@
     }
     // Boards without a clock chip forget the time on every power-up; give the
     // node this computer's time so its replies carry the right date.
-    await cmd('time ' + Math.floor(Date.now() / 1000));
+    if (!clockSent) { clockSent = true; await cmd('time ' + Math.floor(Date.now() / 1000)); }
     current.name = val(await cmd('get name'));
     current.radio = val(await cmd('get radio'));
     current.tx = val(await cmd('get tx'));

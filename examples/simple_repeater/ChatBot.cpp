@@ -200,7 +200,6 @@ void ChatBot::noteAnswered() {
   r.snr_q = pending.snr_q;
   r.ms = millis();
   r.used = true;
-  if (!(opts2 & BOT_OPT2_SCREEN_OFF)) screen_wake = true;
 }
 
 static void fmtAge(char* out, size_t cap, uint32_t now, uint32_t then) {
@@ -843,6 +842,11 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
       appendPath(buf, pkt);
     }
   }
+
+  // Wake the display now, while the reply waits out its delay: powering a
+  // display up at the instant the radio starts to transmit can disturb the
+  // transmission.
+  if (kind != BOT_HELP && !(opts2 & BOT_OPT2_SCREEN_OFF)) screen_wake = true;
 
   pending.active = true;
   pending.due_ms = now + (jitter ? jitter(ctx) : BOT_REPLY_DELAY_MIN_MS);
