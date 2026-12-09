@@ -59,9 +59,24 @@ struct BotTest : public ::testing::Test {
   }
   void TearDown() override { g_mock_millis = 0; }
 
+  // The original suite pins the stock behaviour: no SNR suffix and no
+  // per-sender cooldown. The fork options have their own tests below.
   void arm(const char* hex = HEX16) {
     ASSERT_TRUE(bot.setChannel(hex));
     bot.setEnabled(true);
+    bot.setOption(BOT_OPT_SNR, false);
+    bot.setCooldown(0);
+  }
+
+  // Replies wait for their jitter delay inside the bot. Deliver a pending one
+  // now without moving the test clock, so the rate-gate arithmetic of the
+  // original tests is unchanged.
+  void deliver() {
+    if (!bot.hasPending()) return;
+    uint32_t t = g_mock_millis;
+    g_mock_millis = bot.pendingDueMs();
+    bot.tick();
+    g_mock_millis = t;
   }
 
   void expectSilent(std::initializer_list<const char*> msgs) {
@@ -75,6 +90,14 @@ struct BotTest : public ::testing::Test {
   // them into hops the way the sender's Path Hash Size setting does.
   void feed(const char* sender, const char* text, uint8_t hash_size = 2,
             const std::vector<uint8_t>& path = {}, uint8_t profile = 0) {
+    feedRaw(sender, text, hash_size, path, profile);
+    deliver();
+  }
+
+  int8_t snr_q = 0;   // SNR * 4 stamped on the next fed packet
+
+  void feedRaw(const char* sender, const char* text, uint8_t hash_size = 2,
+               const std::vector<uint8_t>& path = {}, uint8_t profile = 0) {
     uint8_t data[256];
     memset(data, 0, sizeof(data));
     uint32_t ts = 12345;
@@ -87,6 +110,7 @@ struct BotTest : public ::testing::Test {
     pkt.setPathHashSizeAndCount(hash_size, (uint8_t)(path.size() / hash_size));
     if (!path.empty()) memcpy(pkt.path, path.data(), path.size());
     pkt.setRxProfile(profile);
+    pkt._snr = snr_q;
 
     mesh::GroupChannel chan;
     memset(&chan, 0, sizeof(chan));
@@ -363,7 +387,7 @@ TEST_F(BotTest, SendMetadataAndReplyBound) {
   EXPECT_EQ(sends, 1);
   EXPECT_EQ(sent_hash, bot.getChanHash());
   EXPECT_EQ(sent_profile, 1);
-  EXPECT_EQ(sent_delay, 1500);
+  EXPECT_EQ(sent_delay, 0u);   // the bot itself held the reply for its jitter
   EXPECT_EQ(sent_secret, std::vector<uint8_t>(bot.getPsk(), bot.getPsk() + 32));
   EXPECT_LE(sent_text.size(), (size_t)BOT_TEXT_MAX);
 }
@@ -420,7 +444,7 @@ TEST_F(BotTest, CorruptRecordsFallBackToDefaults) {
   EXPECT_FALSE(bot.isEnabled());
   // bad version
   fs.files[BOT_CFG_FILE] = good;
-  fs.files[BOT_CFG_FILE][4] = 2;
+  fs.files[BOT_CFG_FILE][4] = 3;
   bot.load(&fs);
   EXPECT_FALSE(bot.isEnabled());
   // bad CRC
@@ -446,11 +470,12 @@ TEST_F(BotTest, CorruptRecordsFallBackToDefaults) {
 // ---------------------------------------------------------------- CLI
 
 TEST_F(BotTest, CliStatusOnOffNameAndChan) {
-  EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none)");
+  EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none), snr on, yield on, cooldown 30s, yielded 0, cooled 0");
   EXPECT_EQ(cli("bot on"), "OK - bot on");
   EXPECT_EQ(cli("bot name TestBot"), "OK - name set");
   EXPECT_EQ(cli("bot chan #bottest"), "OK - chan h=" + expectedChanHash());
-  EXPECT_EQ(cli("bot"), "bot: on, name TestBot, chan h=" + expectedChanHash());
+  EXPECT_EQ(cli("bot"), "bot: on, name TestBot, chan h=" + expectedChanHash() +
+                        ", snr on, yield on, cooldown 30s, yielded 0, cooled 0");
   EXPECT_EQ(cli("bot name"), "OK - name set");
   EXPECT_EQ(cli("bot chan off"), "OK - chan cleared");
   EXPECT_EQ(cli("bot off"), "OK - bot off");
@@ -476,9 +501,9 @@ TEST_F(BotTest, CliRejectsBothChanFormsAndBadValues) {
   EXPECT_EQ(cli("bot chan #"), "Err - chan name must be 1..15 chars");
   EXPECT_EQ(cli("bot chan 0123"), "Err - psk must be 32 or 64 hex digits");
   EXPECT_EQ(cli("bot name thisnameiswaytoolongtofit"), "Err - name must be 1..16 chars");
-  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan");
-  EXPECT_EQ(cli("bot stats"), "Err - usage: on|off|name|chan");
-  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan");
+  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|snr|yield|cooldown");
+  EXPECT_EQ(cli("bot stats"), "Err - usage: on|off|name|chan|snr|yield|cooldown");
+  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|snr|yield|cooldown");
   EXPECT_EQ(cli("bot on junk"), "Err - usage: bot on|off");
 }
 
@@ -512,6 +537,7 @@ TEST_F(BotTest, LongPskWorksAndOffKeepsTheChannel) {
   ASSERT_TRUE(bot.setChannel(hex64));
   EXPECT_EQ(bot.getPskLen(), 32);
   bot.setEnabled(true);
+  bot.setCooldown(0);   // this test re-sends as the same sender
   feed("Alice", "test");
   ASSERT_EQ(sends, 1);
   uint8_t expected_hash;
@@ -549,4 +575,245 @@ TEST_F(BotTest, FirstReplyAtMillisZeroClosesTheGate) {
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);
   return RUN_ALL_TESTS();
+}
+
+// ================================================================ fork options
+// Last-hop SNR, yield-to-other-bots and per-sender cooldown.
+
+TEST_F(BotTest, ReplyIsHeldForItsJitterThenSent) {
+  arm();
+  jitter_ms = 2000;
+  feedRaw("Alice", "test");
+  EXPECT_EQ(sends, 0);
+  EXPECT_TRUE(bot.hasPending());
+  g_mock_millis += 1999;
+  bot.tick();
+  EXPECT_EQ(sends, 0);
+  g_mock_millis += 1;
+  bot.tick();
+  EXPECT_EQ(sends, 1);
+  EXPECT_FALSE(bot.hasPending());
+  bot.tick();
+  EXPECT_EQ(sends, 1);
+}
+
+TEST_F(BotTest, SnrSuffixOnTestAndPingButNotHelp) {
+  arm();
+  bot.setOption(BOT_OPT_SNR, true);
+  snr_q = 26;   // 6.5 dB
+  feed("Alice", "test", 2, { 0x1A, 0x2B, 0x3C, 0x4D, 0x5E, 0x6F });
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 3h snr 6.5\n1A2B 3C4D 5E6F");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  snr_q = 40;
+  feed("Alice", "test");
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] 0h snr 10\ndirect");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  snr_q = -30;
+  feed("Alice", "ping");
+  EXPECT_EQ(sent_text, "NodeName: @[Alice] snr -7.5");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "help");
+  EXPECT_EQ(sent_text, "Commands: ping, test");
+}
+
+TEST_F(BotTest, SnrQuarterStepsFormatExactly) {
+  arm();
+  bot.setOption(BOT_OPT_SNR, true);
+  const struct { int8_t q; const char* s; } cases[] = {
+    { 0, " snr 0" }, { 1, " snr 0.25" }, { 3, " snr 0.75" }, { -1, " snr -0.25" },
+    { -2, " snr -0.5" }, { 127, " snr 31.75" }, { -128, " snr -32" },
+  };
+  for (const auto& c : cases) {
+    snr_q = c.q;
+    feed("Alice", "ping");
+    EXPECT_EQ(sent_text, std::string("NodeName: @[Alice]") + c.s) << (int)c.q;
+    g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  }
+}
+
+TEST_F(BotTest, YieldsWhenAnotherBotAnswersTheSameSenderFirst) {
+  arm();
+  feedRaw("Alice", "test");
+  ASSERT_TRUE(bot.hasPending());
+  feedRaw("OtherBot", "@[Alice] 2h\n1A2B 3C4D");   // someone else answered
+  EXPECT_FALSE(bot.hasPending());
+  g_mock_millis += 5000;
+  bot.tick();
+  EXPECT_EQ(sends, 0);
+  EXPECT_EQ(bot.getYielded(), 1u);
+}
+
+TEST_F(BotTest, YieldIgnoresRepliesToOtherSendersAndCanBeTurnedOff) {
+  arm();
+  feedRaw("Alice", "test");
+  feedRaw("OtherBot", "@[Bob] 1h\nAAAA");          // not our request
+  EXPECT_TRUE(bot.hasPending());
+  deliver();
+  EXPECT_EQ(sends, 1);
+
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  bot.setOption(BOT_OPT_YIELD, false);
+  feedRaw("Alice", "test");
+  feedRaw("OtherBot", "@[Alice] 2h\n1A2B 3C4D");
+  EXPECT_TRUE(bot.hasPending());
+  deliver();
+  EXPECT_EQ(sends, 2);
+}
+
+TEST_F(BotTest, YieldMatchesLongSenderNamesByPrefix) {
+  arm();
+  feedRaw("AVeryLongNodeName-01", "test");   // 20 chars, longer than our name field
+  feedRaw("OtherBot", "@[AVeryLongNodeName-01] 1h\nAAAA");
+  EXPECT_FALSE(bot.hasPending());
+}
+
+TEST_F(BotTest, AnotherTriggerWhilePendingIsIgnored) {
+  arm();
+  feedRaw("Alice", "test");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;   // gate open, but one reply is in flight
+  feedRaw("Bob", "test");
+  deliver();
+  EXPECT_EQ(sends, 1);
+  EXPECT_NE(sent_text.find("@[Alice]"), std::string::npos);
+}
+
+TEST_F(BotTest, DisablingOrChangingChannelDropsThePendingReply) {
+  arm();
+  feedRaw("Alice", "test");
+  bot.setEnabled(false);
+  EXPECT_FALSE(bot.hasPending());
+  bot.setEnabled(true);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feedRaw("Alice", "test");
+  ASSERT_TRUE(bot.setChannel("#bottest"));
+  EXPECT_FALSE(bot.hasPending());
+  g_mock_millis += 10000;
+  bot.tick();
+  EXPECT_EQ(sends, 0);
+}
+
+TEST_F(BotTest, FailedDeferredSendRestoresTheGate) {
+  arm();
+  fail_send = true;
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 1);
+  fail_send = false;
+  feed("Alice", "test");   // same millis: the failed send closed no interval
+  EXPECT_EQ(sends, 2);
+}
+
+TEST_F(BotTest, PerSenderCooldown) {
+  arm();
+  bot.setCooldown(30);
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 1);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test");            // inside Alice's 30 s window
+  EXPECT_EQ(sends, 1);
+  EXPECT_EQ(bot.getCooled(), 1u);
+  feed("Bob", "test");              // a different sender is not affected
+  EXPECT_EQ(sends, 2);
+  g_mock_millis += 30000;
+  feed("Alice", "test");
+  EXPECT_EQ(sends, 3);
+}
+
+TEST_F(BotTest, CooldownRemembersSeveralSendersAndEvictsTheOldest) {
+  arm();
+  bot.setCooldown(3600);
+  char nm[8];
+  for (int i = 0; i < BOT_RECENT_SENDERS + 1; i++) {
+    snprintf(nm, sizeof(nm), "N%d", i);
+    feed(nm, "test");
+    g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  }
+  EXPECT_EQ(sends, BOT_RECENT_SENDERS + 1);
+  feed("N0", "test");               // evicted: answered again
+  EXPECT_EQ(sends, BOT_RECENT_SENDERS + 2);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("N5", "test");               // still remembered
+  EXPECT_EQ(sends, BOT_RECENT_SENDERS + 2);
+}
+
+TEST_F(BotTest, CliSnrYieldCooldown) {
+  EXPECT_EQ(cli("bot snr off"), "OK - snr off");
+  EXPECT_FALSE(bot.hasOption(BOT_OPT_SNR));
+  EXPECT_EQ(cli("bot yield off"), "OK - yield off");
+  EXPECT_FALSE(bot.hasOption(BOT_OPT_YIELD));
+  EXPECT_EQ(cli("bot snr on"), "OK - snr on");
+  EXPECT_EQ(cli("bot cooldown 0"), "OK - cooldown 0s");
+  EXPECT_EQ(cli("bot cooldown 3600"), "OK - cooldown 3600s");
+  EXPECT_EQ(bot.getCooldown(), 3600);
+  EXPECT_EQ(cli("bot cooldown 3601"), "Err - usage: bot cooldown <0..3600 s>");
+  EXPECT_EQ(cli("bot cooldown -1"), "Err - usage: bot cooldown <0..3600 s>");
+  EXPECT_EQ(cli("bot cooldown"), "Err - usage: bot cooldown <0..3600 s>");
+  EXPECT_EQ(cli("bot snr maybe"), "Err - usage: bot snr on|off");
+  EXPECT_EQ(cli("bot yield"), "Err - usage: bot yield on|off");
+  EXPECT_EQ(bot.getCooldown(), 3600);
+}
+
+TEST_F(BotTest, OptionsRoundTripThroughBotCfg) {
+  arm();
+  bot.setOption(BOT_OPT_YIELD, false);
+  bot.setCooldown(120);
+  flushSave();
+  ASSERT_EQ(fs.files[BOT_CFG_FILE].size(), (size_t)BOT_CFG_RECORD_BYTES);
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_FALSE(loaded.hasOption(BOT_OPT_SNR));   // arm() turned it off
+  EXPECT_FALSE(loaded.hasOption(BOT_OPT_YIELD));
+  EXPECT_EQ(loaded.getCooldown(), 120);
+}
+
+TEST_F(BotTest, StockV1RecordLoadsWithDefaultsAndIsUpgraded) {
+  BotCfgRecordV1 v1;
+  memset(&v1, 0, sizeof(v1));
+  memcpy(v1.magic, BOT_CFG_MAGIC, 4);
+  v1.version = 1;
+  v1.enabled = 1;
+  strcpy(v1.name, "OldBot");
+  v1.psk_len = 16;
+  uint8_t key[32]; uint8_t len, hash;
+  ASSERT_TRUE(parseChannelSpec(HEX16, key, &len, &hash));
+  memcpy(v1.psk, key, 32);
+  uint16_t crc = crc16_ccitt((const uint8_t*)&v1, sizeof(v1));
+  std::vector<uint8_t> file((const uint8_t*)&v1, (const uint8_t*)&v1 + sizeof(v1));
+  file.push_back((uint8_t)(crc & 0xFF));
+  file.push_back((uint8_t)(crc >> 8));
+  ASSERT_EQ(file.size(), (size_t)BOT_CFG_V1_RECORD_BYTES);
+  fs.files[BOT_CFG_FILE] = file;
+
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_TRUE(loaded.isEnabled());
+  EXPECT_STREQ(loaded.getName(), "OldBot");
+  EXPECT_EQ(loaded.getChanHash(), hash);
+  EXPECT_EQ(loaded.getOptions(), BOT_DEFAULT_OPTS);
+  EXPECT_EQ(loaded.getCooldown(), BOT_DEFAULT_COOLDOWN_S);
+  g_mock_millis += LAZY_SAVE_DELAY_MS + 1;
+  loaded.loop(&fs);                 // the v1 file is rewritten as v2
+  EXPECT_EQ(fs.files[BOT_CFG_FILE].size(), (size_t)BOT_CFG_RECORD_BYTES);
+}
+
+TEST_F(BotTest, V2RecordWithOutOfRangeCooldownIsRejected) {
+  arm();
+  flushSave();
+  std::vector<uint8_t> good = fs.files[BOT_CFG_FILE];
+  BotCfgRecord rec;
+  memcpy(&rec, good.data(), sizeof(rec));
+  rec.cooldown_s = BOT_COOLDOWN_MAX_S + 1;
+  uint16_t crc = crc16_ccitt((const uint8_t*)&rec, sizeof(rec));
+  memcpy(good.data(), &rec, sizeof(rec));
+  memcpy(good.data() + sizeof(rec), &crc, 2);
+  fs.files[BOT_CFG_FILE] = good;
+  ChatBot loaded;
+  loaded.load(&fs);
+  EXPECT_FALSE(loaded.isEnabled());
+}
+
+TEST_F(BotTest, OwnStyleRepliesAndChatterNeverTrigger) {
+  arm();
+  bot.setOption(BOT_OPT_SNR, true);
+  expectSilent({ "NodeName: @[Alice] 0h snr 10", "@[Alice] 3h", "snr", "testing", "multitest",
+                 "Commands: ping, test" });
 }

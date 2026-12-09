@@ -45,16 +45,36 @@ A direct (0-hop) request prints `0h` on the first line and `direct` in place of
 path bytes. The path bytes are grouped by the *sender's* Path Hash Size setting:
 a 1-byte-path sender gets `1A 2B 3C` and a 2-byte-path sender gets `1A2B 3C4D`.
 
-Path replies include the hop count as `Nh`, taken from the received packet.
+Path replies include the hop count as `Nh`, taken from the received packet
+(and, with `bot snr on`, the last-hop SNR; see below).
 Long path lists are cut to fit the reply and end with `...`, so the count can
-exceed the groups shown. There is deliberately no time or SNR in the reply: the
-repeater's RTC is UTC (confusing on a local mesh), and the SNR is only the last
+exceed the groups shown. There is deliberately no time in the reply: the repeater's RTC is UTC
+(confusing on a local mesh). SNR is optional (`bot snr`) and is only the last
 leg of the route, not an end-to-end measurement.
 
 The reply is scoped like any other reply from this repeater: it uses the
 incoming packet's region when that is known, otherwise the repeater's default
 region. It goes out on the radio profile the request arrived on, delayed 1–3 s
 so it does not collide with the original packet's relay burst.
+
+## Test bot additions
+
+This tree adds three options on top of the fork's bot. All are runtime CLI
+settings saved in `/bot_cfg` (a stock v1 record loads and is upgraded in
+place, keeping these defaults):
+
+| Option | Default | What it does |
+|---|---|---|
+| `bot snr on\|off` | on | Appends the received packet's SNR to `test` and `ping` replies, e.g. `TestBot: @[Alice] 3h snr 6.5`. This is the **last hop only**: the SNR of the repeater (or, on a `0h` request, the sender) this node heard directly. |
+| `bot yield on\|off` | on | The reply waits inside the bot for its 1-3 s jitter instead of going straight into the outbound queue. If another bot's reply that mentions the same sender (`@[Alice`) is heard on the channel first, ours is dropped. Two bots on one channel then cost one reply, not two. |
+| `bot cooldown <0..3600>` | 30 | Per-sender cooldown in seconds: the same sender label gets at most one reply per window (last 8 senders remembered). `0` turns it off. The 5 s global gate still applies. |
+
+The status line also counts replies dropped by yield and triggers ignored by
+the cooldown since boot:
+
+```
+bot: on, name TestBot, chan h=1A, snr on, yield on, cooldown 30s, yielded 2, cooled 5
+```
 
 ## Setup
 
@@ -91,6 +111,9 @@ bot name <text> | bot name     set reply name (1..16 chars; bare = node name)
 bot chan #<name>               derive the key from a hashtag channel name
 bot chan <psk-hex>             set the key from 32 or 64 hex digits
 bot chan off                   clear the channel (receipt disabled)
+bot snr on | off               last-hop SNR in test/ping replies
+bot yield on | off             drop our reply if another bot answers first
+bot cooldown <0..3600>         per-sender cooldown in seconds (0 = off)
 ```
 
 Status:
@@ -103,7 +126,7 @@ bot: off, name (node), chan (none)
 Errors:
 
 ```
-Err - usage: on|off|name|chan
+Err - usage: on|off|name|chan|snr|yield|cooldown
 Err - name must be 1..16 chars
 Err - usage: chan #<name>|<psk-hex> | chan off
 Err - chan name must be 1..15 chars
@@ -112,12 +135,14 @@ Err - psk must be 32 or 64 hex digits
 
 ## Rate limiting and persistence
 
-There is a single global gate: at most one reply every 5 seconds. A second
-trigger inside that window gets silence. There are no per-user cooldowns, no
-hourly cap and no rate-limit messages.
+There is a global gate: at most one reply every 5 seconds, and only one reply
+waiting at a time. A second trigger inside that window gets silence. On top of
+that, `bot cooldown` limits each sender label to one reply per window. There
+is no hourly cap and there are no rate-limit messages.
 
-The config is saved to `/bot_cfg` a few seconds after an edit. The rate timer is
-RAM-only: a reboot clears it, so a trigger immediately after boot can be
+The config is saved to `/bot_cfg` a few seconds after an edit. The rate timer,
+the sender cooldown list, a waiting reply and the yield/cooldown counters are
+RAM-only: a reboot clears them, so a trigger immediately after boot can be
 answered. No other state is persisted.
 
 ## Interactions

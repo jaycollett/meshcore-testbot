@@ -20,6 +20,12 @@ void ChatBot::resetToDefaults() {
   chan_hash = 0;
   last_reply_ms = 0;
   has_replied = false;
+  opts = BOT_DEFAULT_OPTS;
+  cooldown_s = BOT_DEFAULT_COOLDOWN_S;
+  memset(&pending, 0, sizeof(pending));
+  memset(recent, 0, sizeof(recent));
+  yielded = 0;
+  cooled = 0;
   // ctx/send/jitter are wiring, not config state: a load() must not clear them
   save_flag.reset();
 }
@@ -33,13 +39,77 @@ void ChatBot::begin(FILESYSTEM* fs, void* ctx, SendFn send, JitterFn jitter) {
 }
 
 void ChatBot::loop(FILESYSTEM* fs) {
+  tick();
   if (save_flag.due()) save(fs);
+}
+
+void ChatBot::cancelPending() {
+  pending.active = false;
+}
+
+void ChatBot::tick() {
+  if (!pending.active) return;
+  if ((int32_t)(millis() - pending.due_ms) < 0) return;
+  pending.active = false;
+  if (!enabled || psk_len == 0 || send == NULL) return;
+  if (!send(ctx, psk, chan_hash, pending.profile, 0, pending.text, pending.len)) {
+    // a failed send leaves no rate state behind
+    last_reply_ms = pending.prev_reply_ms;
+    has_replied = pending.prev_has_replied;
+  }
 }
 
 void ChatBot::setEnabled(bool on) {
   if (enabled == on) return;
   enabled = on;
+  if (!on) cancelPending();
   save_flag.markDirty();
+}
+
+void ChatBot::setOption(uint8_t bit, bool on) {
+  uint8_t next = on ? (uint8_t)(opts | bit) : (uint8_t)(opts & ~bit);
+  if (next == opts) return;
+  opts = next;
+  save_flag.markDirty();
+}
+
+void ChatBot::setCooldown(uint16_t seconds) {
+  if (seconds > BOT_COOLDOWN_MAX_S) seconds = BOT_COOLDOWN_MAX_S;
+  if (seconds == cooldown_s) return;
+  cooldown_s = seconds;
+  save_flag.markDirty();
+}
+
+// FNV-1a over the raw sender label. Collisions only cost a missed reply.
+static uint32_t senderHash(const char* s) {
+  uint32_t h = 2166136261u;
+  for (; *s; s++) { h ^= (uint8_t)*s; h *= 16777619u; }
+  return h;
+}
+
+bool ChatBot::senderCooling(uint32_t hash, uint32_t now) const {
+  if (cooldown_s == 0) return false;
+  const uint32_t window = (uint32_t)cooldown_s * 1000u;
+  for (const RecentSender& r : recent) {
+    if (r.used && r.hash == hash && (uint32_t)(now - r.ms) < window) return true;
+  }
+  return false;
+}
+
+void ChatBot::noteSender(uint32_t hash, uint32_t now) {
+  RecentSender* slot = NULL;
+  for (RecentSender& r : recent) {            // same sender: refresh in place
+    if (r.used && r.hash == hash) { slot = &r; break; }
+  }
+  if (!slot) {
+    for (RecentSender& r : recent) {          // else a free slot, else the oldest
+      if (!r.used) { slot = &r; break; }
+      if (!slot || (uint32_t)(now - r.ms) > (uint32_t)(now - slot->ms)) slot = &r;
+    }
+  }
+  slot->used = true;
+  slot->hash = hash;
+  slot->ms = now;
 }
 
 void ChatBot::setName(const char* n) {
@@ -55,6 +125,7 @@ bool ChatBot::setChannel(const char* value) {
   uint8_t len, hash;
   if (!parseChannelSpec(value, key, &len, &hash)) return false;
   if (len == psk_len && hash == chan_hash && memcmp(psk, key, sizeof(psk)) == 0) return true;
+  cancelPending();
   memcpy(psk, key, sizeof(psk));   // parseChannelSpec zero-pads the 16-byte form
   psk_len = len;
   chan_hash = hash;
@@ -63,6 +134,7 @@ bool ChatBot::setChannel(const char* value) {
 }
 
 void ChatBot::clearChannel() {
+  cancelPending();
   if (psk_len == 0) return;
   memset(psk, 0, sizeof(psk));
   psk_len = 0;
@@ -125,6 +197,18 @@ static void appendPath(CliBuf& buf, const mesh::Packet* pkt) {
   buf.addCut(path, n + 1);
 }
 
+// " snr 6.25" style, last-hop SNR in dB. The radio reports quarter-dB steps;
+// integer math keeps this free of printf float support and of "-0.0".
+static void appendSnr(CliBuf& buf, const mesh::Packet* pkt) {
+  int q = pkt->_snr;                  // SNR * 4
+  const char* sign = q < 0 ? "-" : "";
+  unsigned a = (unsigned)(q < 0 ? -q : q);
+  unsigned whole = a / 4, frac = (a % 4) * 25;   // .00 .25 .50 .75
+  if (frac == 0) buf.add(" snr %s%u", sign, whole);
+  else if (frac % 10 == 0) buf.add(" snr %s%u.%u", sign, whole, frac / 10);
+  else buf.add(" snr %s%u.%02u", sign, whole, frac);
+}
+
 // ---------------------------------------------------------------- receive
 
 void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
@@ -136,17 +220,26 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   if ((data[4] >> 2) != TXT_TYPE_PLAIN) return;
   if (memcmp(psk, channel.secret, sizeof(psk)) != 0) return;  // hash collision guard
 
-  const uint32_t now = millis();
-  if (has_replied && (uint32_t)(now - last_reply_ms) < BOT_MIN_INTERVAL_MS) return;
-
-  char sender[24], text[24];
+  char sender[24], text[BOT_TEXT_MAX + 1];
   bool has_text = false, has_sender = false;
   size_t parsed_len = 0;
   parseGroupText(data, len, sender, sizeof(sender), text, sizeof(text), &has_text, &has_sender,
                  &parsed_len);
-  (void)has_sender;
   if (!has_text || text[0] == 0) return;
-  if (parsed_len >= sizeof(text) - 1) return;   // truncated: cannot be a whole-message alias
+
+  // Yield: another bot already answered the request we are about to answer.
+  // Its reply mentions the same sender, so ours would only add airtime.
+  if (pending.active && (opts & BOT_OPT_YIELD) && pending.mention[0] &&
+      strstr(text, pending.mention) != NULL) {
+    cancelPending();
+    yielded++;
+    return;
+  }
+
+  const uint32_t now = millis();
+  if (pending.active) return;                              // one reply in flight
+  if (has_replied && (uint32_t)(now - last_reply_ms) < BOT_MIN_INTERVAL_MS) return;
+  if (parsed_len >= 23) return;   // too long to be a whole-message alias
 
   // parseGroupText() trims leading space only when the body has a sender
   // prefix, so trim both ends here: an alias is a command, not a word inside
@@ -160,36 +253,79 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   BotReply kind = classify(text + start);
   if (kind == BOT_NONE) return;
 
+  const uint32_t who = senderHash(has_sender ? sender : "");
+  if (senderCooling(who, now)) { cooled++; return; }
+
   char reply[BOT_TEXT_MAX + 1];
+  char from[BOT_NAME_MAX + 1];
+  sanitizeSender(sender, from);
   if (kind == BOT_HELP) {
     snprintf(reply, sizeof(reply), "Commands: ping, test");
   } else {
     const char* nm = name[0] ? name : (node_name && node_name[0] ? node_name : "bot");
-    char from[BOT_NAME_MAX + 1];
-    sanitizeSender(sender, from);
     CliBuf buf(reply, sizeof(reply));
     buf.add("%s: @[%s]", nm, from);
+    if (kind == BOT_PATH) buf.add(" %uh", (unsigned)pkt->getPathHashCount());
+    if (opts & BOT_OPT_SNR) appendSnr(buf, pkt);
     if (kind == BOT_PATH) {
-      buf.add(" %uh", (unsigned)pkt->getPathHashCount());
       buf.addStr("\n");
       appendPath(buf, pkt);
     }
   }
-  size_t reply_len = strlen(reply);
 
-  uint32_t delay = jitter ? jitter(ctx) : BOT_REPLY_DELAY_MIN_MS;
-  if (!send(ctx, psk, chan_hash, pkt->getRxProfile(), delay, reply, reply_len)) return;
-  last_reply_ms = now;   // a failed send leaves no state behind
+  pending.active = true;
+  pending.due_ms = now + (jitter ? jitter(ctx) : BOT_REPLY_DELAY_MIN_MS);
+  pending.profile = pkt->getRxProfile();
+  pending.len = (uint16_t)strlen(reply);
+  memcpy(pending.text, reply, pending.len + 1);
+  // Other bots mention the raw sender label; compare a prefix of it so a long
+  // or truncated name still matches. No sender label, no yield.
+  pending.mention[0] = 0;
+  if (has_sender && sender[0]) {
+    snprintf(pending.mention, sizeof(pending.mention), "@[%.*s", BOT_NAME_MAX, sender);
+  }
+  pending.prev_reply_ms = last_reply_ms;
+  pending.prev_has_replied = has_replied;
+  last_reply_ms = now;
   has_replied = true;
+  noteSender(who, now);
 }
 
 // ---------------------------------------------------------------- persistence
 
-static bool botRecordValid(const BotCfgRecord& rec) {
+// Both record versions share the first 56 bytes, so one check covers the
+// common fields; v2 adds the option tail.
+static bool botCommonValid(const uint8_t* raw, uint8_t want_version) {
+  const BotCfgRecordV1& rec = *(const BotCfgRecordV1*)raw;
   if (memcmp(rec.magic, BOT_CFG_MAGIC, 4) != 0) return false;
-  if (rec.version != BOT_CFG_VERSION) return false;
+  if (rec.version != want_version) return false;
   if (rec.psk_len != 0 && rec.psk_len != 16 && rec.psk_len != 32) return false;
   return memchr(rec.name, 0, sizeof(rec.name)) != NULL;
+}
+
+// Read one whole record file (v1 or v2) into `raw`. Returns the payload size
+// (56 or 60) when the size, version, fields and CRC all check out, else 0.
+static size_t botReadRecord(File& f, uint8_t* raw /* >= BOT_CFG_RECORD_BYTES + 1 */) {
+  size_t n = 0;
+  while (n < BOT_CFG_RECORD_BYTES + 1) {
+    int got = f.read(raw + n, BOT_CFG_RECORD_BYTES + 1 - n);
+    if (got <= 0) break;
+    n += (size_t)got;
+  }
+  size_t payload;
+  uint8_t version;
+  if (n == BOT_CFG_RECORD_BYTES) { payload = BOT_CFG_PAYLOAD_BYTES; version = BOT_CFG_VERSION; }
+  else if (n == BOT_CFG_V1_RECORD_BYTES) { payload = BOT_CFG_V1_PAYLOAD_BYTES; version = 1; }
+  else return 0;   // short, long, or trailing bytes
+  if (!botCommonValid(raw, version)) return 0;
+  uint16_t crc;
+  memcpy(&crc, raw + payload, sizeof(crc));
+  if (crc != crc16_ccitt(raw, payload)) return 0;
+  if (version == BOT_CFG_VERSION) {
+    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+    if (rec.cooldown_s > BOT_COOLDOWN_MAX_S) return 0;
+  }
+  return payload;
 }
 
 static bool botWriteFile(File& f, void* ctx) {
@@ -202,6 +338,8 @@ static bool botWriteFile(File& f, void* ctx) {
   memcpy(rec.name, bot.getName(), sizeof(rec.name));
   rec.psk_len = bot.getPskLen();
   memcpy(rec.psk, bot.getPsk(), sizeof(rec.psk));
+  rec.opts = bot.getOptions();
+  rec.cooldown_s = bot.getCooldown();
   uint16_t crc = crc16_ccitt((const uint8_t*)&rec, sizeof(rec));
   return f.write((const uint8_t*)&rec, sizeof(rec)) == sizeof(rec)
       && f.write((const uint8_t*)&crc, sizeof(crc)) == sizeof(crc);
@@ -209,16 +347,8 @@ static bool botWriteFile(File& f, void* ctx) {
 
 static bool botValidateFile(File& f, void* ctx) {
   (void)ctx;
-  BotCfgRecord rec;
-  uint8_t crc_bytes[2];
-  uint8_t extra;
-  if (f.read((uint8_t*)&rec, sizeof(rec)) != sizeof(rec)) return false;
-  if (f.read(crc_bytes, sizeof(crc_bytes)) != sizeof(crc_bytes)) return false;
-  if (f.read(&extra, 1) != 0) return false;   // exactly one record
-  if (!botRecordValid(rec)) return false;
-  uint16_t crc;
-  memcpy(&crc, crc_bytes, sizeof(crc));
-  return crc == crc16_ccitt((const uint8_t*)&rec, sizeof(rec));
+  uint8_t raw[BOT_CFG_RECORD_BYTES + 1];
+  return botReadRecord(f, raw) != 0;
 }
 
 void ChatBot::save(FILESYSTEM* fs) {
@@ -238,16 +368,24 @@ void ChatBot::load(FILESYSTEM* fs) {
   if (src == PERSIST_LOAD_NONE) return;
   File file = fsOpenRead(fs, path);
   if (!file) return;
-  BotCfgRecord rec;
-  bool ok = file.read((uint8_t*)&rec, sizeof(rec)) == sizeof(rec);
+  uint8_t raw[BOT_CFG_RECORD_BYTES + 1];
+  size_t payload = botReadRecord(file, raw);
   file.close();
-  if (!ok || !botRecordValid(rec)) return;   // chooseConfigToLoad checked the CRC
+  if (payload == 0) return;
 
-  enabled = (rec.enabled == 1);
-  memcpy(name, rec.name, sizeof(name));
-  psk_len = rec.psk_len;
-  memcpy(psk, rec.psk, sizeof(psk));
+  const BotCfgRecordV1& common = *(const BotCfgRecordV1*)raw;
+  enabled = (common.enabled == 1);
+  memcpy(name, common.name, sizeof(name));
+  psk_len = common.psk_len;
+  memcpy(psk, common.psk, sizeof(psk));
   if (psk_len) mesh::Utils::sha256(&chan_hash, 1, psk, psk_len);
+  if (payload == BOT_CFG_PAYLOAD_BYTES) {
+    const BotCfgRecord& rec = *(const BotCfgRecord*)raw;
+    opts = rec.opts & (BOT_OPT_SNR | BOT_OPT_YIELD);
+    cooldown_s = rec.cooldown_s;
+  } else {
+    save_flag.markDirty();   // upgrade a v1 record in place, keeping defaults for the new options
+  }
   if (src == PERSIST_LOAD_RECOVERED) save_flag.markDirty();
 }
 
@@ -265,8 +403,12 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     char chan[16];
     if (bot.getPskLen()) snprintf(chan, sizeof(chan), "h=%02X", bot.getChanHash());
     else strcpy(chan, "(none)");
-    snprintf(reply, CLI_REPLY_MAX, "bot: %s, name %s, chan %s",
-             bot.isEnabled() ? "on" : "off", nm, chan);
+    snprintf(reply, CLI_REPLY_MAX,
+             "bot: %s, name %s, chan %s, snr %s, yield %s, cooldown %us, yielded %lu, cooled %lu",
+             bot.isEnabled() ? "on" : "off", nm, chan,
+             bot.hasOption(BOT_OPT_SNR) ? "on" : "off", bot.hasOption(BOT_OPT_YIELD) ? "on" : "off",
+             (unsigned)bot.getCooldown(), (unsigned long)bot.getYielded(),
+             (unsigned long)bot.getCooled());
     return;
   }
 
@@ -310,7 +452,32 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
       }
       snprintf(reply, CLI_REPLY_MAX, "OK - chan h=%02X", bot.getChanHash());
     }
+  } else if (strcmp(verb, "snr") == 0 || strcmp(verb, "yield") == 0) {
+    const bool is_snr = verb[0] == 's';
+    char* arg = nextToken(&p);
+    const char* usage = is_snr ? "Err - usage: bot snr on|off" : "Err - usage: bot yield on|off";
+    if (!cliNoExtra(p, reply, usage)) return;
+    if (arg == NULL || (strcmp(arg, "on") != 0 && strcmp(arg, "off") != 0)) {
+      strcpy(reply, usage);
+      return;
+    }
+    const bool on = arg[1] == 'n';
+    bot.setOption(is_snr ? BOT_OPT_SNR : BOT_OPT_YIELD, on);
+    snprintf(reply, CLI_REPLY_MAX, "OK - %s %s", verb, on ? "on" : "off");
+  } else if (strcmp(verb, "cooldown") == 0) {
+    char* arg = nextToken(&p);
+    const char* usage = "Err - usage: bot cooldown <0..3600 s>";
+    if (!cliNoExtra(p, reply, usage)) return;
+    if (arg == NULL || arg[0] == 0 || strlen(arg) > 4) { strcpy(reply, usage); return; }
+    unsigned v = 0;
+    for (const char* c = arg; *c; c++) {
+      if (*c < '0' || *c > '9') { strcpy(reply, usage); return; }
+      v = v * 10 + (unsigned)(*c - '0');
+    }
+    if (v > BOT_COOLDOWN_MAX_S) { strcpy(reply, usage); return; }
+    bot.setCooldown((uint16_t)v);
+    snprintf(reply, CLI_REPLY_MAX, "OK - cooldown %us", v);
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan");
+    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|snr|yield|cooldown");
   }
 }

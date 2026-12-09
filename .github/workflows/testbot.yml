@@ -1,0 +1,66 @@
+name: Test bot firmware
+
+# Unit tests on every push/PR; firmware for a few common repeater boards.
+# Pushing a tag like "testbot-v1.19.0.1" also publishes a GitHub release
+# (the version string is the part after the last "-").
+
+on:
+  push:
+    branches: [main]
+    tags: ['testbot-v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-build-environment
+      - name: Chat bot unit tests
+        run: pio test -e native_bot -v
+
+  firmware:
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env:
+          - heltec_v4_repeater
+          - heltec_v4_tft_repeater
+          - Heltec_v3_repeater
+          - RAK_4631_repeater
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-build-environment
+      - name: Build ${{ matrix.env }}
+        run: FIRMWARE_VERSION="${GIT_TAG_VERSION}" bash build.sh build-firmware ${{ matrix.env }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.env }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/testbot-v')
+    needs: firmware
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" out/* \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes "Repeater firmware with the test bot. Flash the -merged.bin on a fresh ESP32 board, or the .uf2 on nRF52. See TESTBOT.md."

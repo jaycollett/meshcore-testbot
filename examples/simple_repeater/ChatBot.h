@@ -31,20 +31,45 @@ private:
   uint8_t psk[32];
   uint8_t psk_len;
   uint8_t chan_hash;
-  uint32_t last_reply_ms;   // wrap-safe millis() stamp of the last successful TX
+  uint32_t last_reply_ms;   // wrap-safe millis() stamp of the last queued reply
   bool has_replied;         // a stamp of 0 is a valid time, so it needs its own flag
+  uint8_t opts;             // BOT_OPT_* bits
+  uint16_t cooldown_s;      // per-sender window, 0 = off
+
+  // One reply waits here for its jitter delay instead of going straight into
+  // the outbound queue, so it can still be dropped if another bot answers the
+  // same request first (BOT_OPT_YIELD). The global gate allows only one.
+  struct Pending {
+    bool active;
+    uint32_t due_ms;
+    uint8_t profile;
+    uint16_t len;
+    char text[BOT_TEXT_MAX + 1];
+    char mention[BOT_NAME_MAX + 3];   // "@[" + sender prefix, "" = cannot yield
+    uint32_t prev_reply_ms;           // gate state to restore if the send fails
+    bool prev_has_replied;
+  } pending;
+
+  struct RecentSender { uint32_t hash; uint32_t ms; bool used; };
+  RecentSender recent[BOT_RECENT_SENDERS];
+  uint32_t yielded;         // replies dropped because another bot answered (RAM only)
+  uint32_t cooled;          // triggers ignored by the per-sender cooldown (RAM only)
   void* ctx;
   SendFn send;
   JitterFn jitter;
   LazySave save_flag;
 
   void resetToDefaults();
+  void cancelPending();
+  bool senderCooling(uint32_t hash, uint32_t now) const;
+  void noteSender(uint32_t hash, uint32_t now);
 
 public:
   ChatBot();
 
   void begin(FILESYSTEM* fs, void* ctx, SendFn send, JitterFn jitter);
-  void loop(FILESYSTEM* fs);        // lazy dirty-save only
+  void loop(FILESYSTEM* fs);        // lazy dirty-save + tick()
+  void tick();                      // send the pending reply once it is due
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);
 
@@ -64,12 +89,21 @@ public:
   void setName(const char* n);
   bool setChannel(const char* value);
   void clearChannel();
+  void setOption(uint8_t bit, bool on);
+  void setCooldown(uint16_t seconds);
 
   // Read-only accessors for the persistence writer and the status line.
   const char* getName() const { return name; }
   uint8_t getPskLen() const { return psk_len; }
   const uint8_t* getPsk() const { return psk; }
   uint8_t getChanHash() const { return chan_hash; }
+  uint8_t getOptions() const { return opts; }
+  bool hasOption(uint8_t bit) const { return (opts & bit) != 0; }
+  uint16_t getCooldown() const { return cooldown_s; }
+  bool hasPending() const { return pending.active; }
+  uint32_t pendingDueMs() const { return pending.due_ms; }
+  uint32_t getYielded() const { return yielded; }
+  uint32_t getCooled() const { return cooled; }
 };
 
 void botCLI(ChatBot& bot, const char* command, char* reply);
