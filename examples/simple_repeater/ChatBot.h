@@ -17,6 +17,7 @@
 #include "CliUtil.h"
 #include "PersistUtil.h"
 #include "RepeaterNames.h"
+#include "GeoUtil.h"
 
 class ChatBot {
 public:
@@ -40,6 +41,7 @@ private:
   uint32_t last_reply_ms;   // wrap-safe millis() stamp of the last queued reply
   bool has_replied;         // a stamp of 0 is a valid time, so it needs its own flag
   uint8_t opts;             // BOT_OPT_* bits
+  uint8_t opts2;            // BOT_OPT2_* bits
   uint16_t cooldown_s;      // per-sender window, 0 = off
   char trigger[BOT_TRIGGER_MAX + 1];   // extra word answered like "test", "" = none
 
@@ -64,6 +66,9 @@ private:
     uint8_t hash_size;
     uint8_t path_bytes;
     uint8_t path[MAX_PATH_SIZE];
+    bool sender_loc;                  // the sender's location is known
+    int32_t sender_lat, sender_lon;
+    char sender[BOT_NAME_MAX + 1];    // for the display log
     uint32_t req_ts;                  // sender's timestamp from the request
     uint32_t rx_ms;                   // millis() when the request arrived
   } pending;
@@ -88,6 +93,27 @@ private:
   Heard heard[BOT_HEARD_RING];
   uint8_t heard_next;
   void appendHeard(char* out, size_t out_sz) const;
+
+  // Where senders are, from their adverts (matched by name; RAM only).
+  struct SenderLoc { uint32_t name_hash; int32_t lat, lon; uint32_t ms; bool used; };
+  SenderLoc sender_locs[BOT_SENDER_LOCS];
+  int32_t self_lat, self_lon;          // this node; 0,0 = not set
+
+  // The located points of the pending request's route, in order:
+  // idx 0 = sender, 1..hops = repeaters, hops+1 = this node.
+  struct RoutePoint { uint8_t idx; int32_t lat, lon; };
+  int collectRoute(RoutePoint pts[MAX_PATH_SIZE + 2], bool* complete) const;
+  // "~12.3mi" into out ("" when fewer than two points are known)
+  void formatDistance(char* out, size_t cap) const;
+
+  // display: counters and the last few answered tests
+  struct RecentTest { char sender[9]; uint8_t hops; int8_t snr_q; uint32_t ms; bool used; };
+  RecentTest recent_tests[BOT_RECENT_TESTS];
+  uint32_t answered_boot, answered_total, saved_total, stats_saved_ms;
+  bool screen_wake;
+  void noteAnswered();
+  void loadStats(FILESYSTEM* fs);
+  void saveStats(FILESYSTEM* fs);
 
   RepeaterNames names;
   void appendPath(CliBuf& buf, const mesh::Packet* pkt) const;
@@ -127,7 +153,20 @@ public:
   void onRawRx(const mesh::Packet* pkt);
 
   // A signature-verified repeater advert (MyMesh::onAdvertRecv).
-  void onRepeaterAdvert(const uint8_t* pub_key, const char* name);
+  void onRepeaterAdvert(const uint8_t* pub_key, const char* name, int32_t lat = 0, int32_t lon = 0);
+  // Any verified advert that carries a name and a location.
+  void onLocatedAdvert(const char* name, int32_t lat, int32_t lon);
+  void setSelfLocation(int32_t lat, int32_t lon) { self_lat = lat; self_lon = lon; }
+
+  // Display support: fills up to `max` lines; returns the count (0 = bot off).
+  int screenLines(char lines[][24], int max) const;
+  bool takeScreenWake() { bool w = screen_wake; screen_wake = false; return w; }
+  uint32_t getAnsweredBoot() const { return answered_boot; }
+  uint32_t getAnsweredTotal() const { return answered_total; }
+
+  uint8_t getOptions2() const { return opts2; }
+  bool hasOption2(uint8_t bit) const { return (opts2 & bit) != 0; }
+  void setOption2(uint8_t bit, bool on);
   RepeaterNames& getNames() { return names; }
 
   // Keyed-channel supply for core's group decryption (fleet's contract).

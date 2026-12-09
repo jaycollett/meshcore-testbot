@@ -43,6 +43,18 @@
 #define BOT_OPT_TIME          0x20 // set the clock from the mesh after boot (MeshTime.h)
 #define BOT_OPT_ALL           (BOT_OPT_SNR | BOT_OPT_YIELD | BOT_OPT_HEARD | BOT_OPT_NAMES | BOT_OPT_SPLIT | BOT_OPT_TIME)
 
+// Second option byte (the record's former `reserved` byte). Bits are "off"
+// switches so that a record written by older firmware (0) means the defaults.
+#define BOT_OPT2_DIST_OFF     0x01 // no distance in replies
+#define BOT_OPT2_SCREEN_OFF   0x04 // do not wake the display on a test
+#define BOT_OPT2_KM           0x08 // distance in km (default miles)
+#define BOT_OPT2_ALL          0x0D
+
+#define BOT_SENDER_LOCS       16   // sender locations remembered (RAM only)
+#define BOT_RECENT_TESTS      3    // tests shown on the display
+#define BOT_STATS_FILE        "/bot_stats"
+#define BOT_STATS_SAVE_MS     (30UL * 60 * 1000)   // lifetime counter: at most one flash write per 30 min
+
 // Split layout: the hop list follows the summary after this delay, so the
 // two packets do not collide on air.
 #ifndef BOT_SECOND_MSG_DELAY_MS
@@ -100,7 +112,7 @@ struct BotCfgRecord {
   uint8_t  psk_len;                 // 23  0 (no channel), 16 or 32
   uint8_t  psk[32];                 // 24  zero-padded
   uint8_t  opts;                    // 56  BOT_OPT_* bits
-  uint8_t  reserved;                // 57  0
+  uint8_t  opts2;                   // 57  BOT_OPT2_* bits (0 in older records)
   uint16_t cooldown_s;              // 58  0..BOT_COOLDOWN_MAX_S
   char     trigger[BOT_TRIGGER_MAX + 1]; // 60  lowercase, "" = none
 };                                   // = 76 B

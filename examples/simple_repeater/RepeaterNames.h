@@ -11,15 +11,16 @@
 
 #define RNAMES_FILE        "/bot_names"
 #define RNAMES_MAGIC       "BOTN"
-#define RNAMES_VERSION     1
+#define RNAMES_VERSION     2   // v2 adds the location
 #define RNAMES_SLOTS       64
 #define RNAMES_NAME_MAX    12    // shortened display name, NUL not included
 
 struct RepeaterNameEntry {
   uint8_t key[3];
   char    name[RNAMES_NAME_MAX + 1];
-};                                   // 16 B
-static_assert(sizeof(RepeaterNameEntry) == 16, "name entry is 16 bytes");
+  int32_t lat, lon;                  // micro-degrees; 0,0 = not known
+};                                   // 24 B
+static_assert(sizeof(RepeaterNameEntry) == 24, "name entry is 24 bytes");
 
 class RepeaterNames {
   RepeaterNameEntry slots[RNAMES_SLOTS];
@@ -33,13 +34,17 @@ public:
 
   // A signature-verified repeater advert. Only a new key or a changed name
   // dirties the file; a refresh just bumps the eviction clock.
-  void learn(const uint8_t* pub_key, const char* name);
+  void learn(const uint8_t* pub_key, const char* name, int32_t lat = 0, int32_t lon = 0);
+
+  // Location of a path hop, when known and the prefix is unambiguous.
+  bool location(const uint8_t* hop, uint8_t len, int32_t* lat, int32_t* lon) const;
 
   // Name for a path hop (1..3 bytes of the key). NULL when unknown or when
   // more than one remembered repeater shares that prefix.
   const char* lookup(const uint8_t* hop, uint8_t len) const;
 
   int count() const;
+  int find(const uint8_t* hop, uint8_t len) const;   // slot, or -1 if unknown/ambiguous
 
   void load(FILESYSTEM* fs);
   void save(FILESYSTEM* fs);

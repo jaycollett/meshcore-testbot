@@ -75,13 +75,23 @@ place, keeping these defaults):
 | `bot heard on\|off` | on | "Heard via": every copy of the request that reached this node (the mesh normally drops duplicates; the bot counts them first) is listed by last hop with its best SNR, strongest first: `heard 3x: 5438 6.5, A8B4 -2, direct 9`. Only added when more than one copy arrived; at most 6 hops listed. |
 | `bot names on\|off` | on | Path hops and heard-via hops are shown by repeater name (learned from signature-verified repeater/room adverts, shortened to 12 chars, saved in `/bot_names`, 64 kept) instead of hex, joined by ` > `. A hop stays hex when unknown or when two known repeaters share that prefix. |
 | `bot trigger <word>` | none | One extra trigger word (1-15 chars, no spaces, case-insensitive) answered exactly like `test`. The built-in triggers keep working. `bot trigger` or `bot trigger off` clears it. |
+| `bot dist on\|off` | on | Distance: when at least two points of the route have a known location, the path length is added (`\| 12.3mi` in the split summary, its own line in compact). Points are the sender (from its advert, matched by name, last 16 in RAM), each hop (from repeater/room adverts, saved with the names) and this node (`set lat` / `set lon`). A leading `~` means at least one point was unknown and skipped. |
+| `bot units mi\|km` | mi | Unit for the distance. |
+| `bot screen on\|off` | on | Boards with a display show `Tests: <since boot> (<all time>)` and the last three answered tests (`<sender> <hops>h <snr> <age>`) below the node name, and the display wakes for 20 s on each answered test. Off restores the stock screen. The all-time count is saved to `/bot_stats` at most every 30 minutes. |
 | `bot cooldown <0..3600>` | 30 | Per-sender cooldown in seconds: the same sender label gets at most one reply per window (last 8 senders remembered). `0` turns it off. The 5 s global gate still applies. |
 
-`bot stats` counts replies dropped by yield and triggers ignored by the
-cooldown since boot, and how many repeater names are known:
+`bot stats` counts tests answered (since boot and all time), replies dropped
+by yield and triggers ignored by the cooldown since boot, and how many
+repeater names are known:
 
 ```
-bot stats: yielded 2, cooled 5, repeater names 23
+bot stats: answered 4 (212 all), yielded 2, cooled 5, repeater names 23
+```
+
+`bot opts` shows the remaining options:
+
+```
+bot opts: dist on, screen on, units mi
 ```
 
 The status line:
@@ -131,7 +141,11 @@ bot layout split | compact     summary + hop list, or one message
 bot heard on | off             list every route a request arrived by
 bot time on | off              set the clock from the mesh after boot
 bot names on | off             repeater names instead of hex in paths
-bot stats                      yield/cooldown counters, known names
+bot dist on | off              path length in replies when locations are known
+bot units mi | km              distance unit
+bot screen on | off            test counter and recent tests on the display
+bot opts                       show dist, screen and units
+bot stats                      answered/yield/cooldown counters, known names
 bot yield on | off             drop our reply if another bot answers first
 bot cooldown <0..3600>         per-sender cooldown in seconds (0 = off)
 ```
@@ -146,7 +160,7 @@ bot: off, name (node), chan (none)
 Errors:
 
 ```
-Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|cooldown|stats
+Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|opts|stats
 Err - name must be 1..16 chars
 Err - usage: chan #<name>|<psk-hex> | chan off
 Err - chan name must be 1..15 chars

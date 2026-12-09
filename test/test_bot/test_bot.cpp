@@ -78,6 +78,7 @@ struct BotTest : public ::testing::Test {
     bot.setOption(BOT_OPT_HEARD, false);
     bot.setOption(BOT_OPT_NAMES, false);
     bot.setOption(BOT_OPT_SPLIT, false);
+    bot.setOption2(BOT_OPT2_DIST_OFF, true);
     bot.setCooldown(0);
   }
 
@@ -528,9 +529,9 @@ TEST_F(BotTest, CliRejectsBothChanFormsAndBadValues) {
   EXPECT_EQ(cli("bot chan #"), "Err - chan name must be 1..15 chars");
   EXPECT_EQ(cli("bot chan 0123"), "Err - psk must be 32 or 64 hex digits");
   EXPECT_EQ(cli("bot name thisnameiswaytoolongtofit"), "Err - name must be 1..16 chars");
-  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|cooldown|stats");
-  EXPECT_EQ(cli("bot nonsense"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|cooldown|stats");
-  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|cooldown|stats");
+  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|opts|stats");
+  EXPECT_EQ(cli("bot nonsense"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|opts|stats");
+  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|opts|stats");
   EXPECT_EQ(cli("bot on junk"), "Err - usage: bot on|off");
 }
 
@@ -1071,7 +1072,7 @@ TEST_F(BotTest, StatsAndNamesCli) {
   EXPECT_EQ(cli("bot names off"), "OK - names off");
   EXPECT_FALSE(bot.hasOption(BOT_OPT_NAMES));
   EXPECT_EQ(cli("bot names on"), "OK - names on");
-  EXPECT_EQ(cli("bot stats"), "bot stats: yielded 0, cooled 0, repeater names 0");
+  EXPECT_EQ(cli("bot stats"), "bot stats: answered 0 (0 all), yielded 0, cooled 0, repeater names 0");
   EXPECT_EQ(cli("bot stats x"), "Err - usage: bot stats");
 }
 
@@ -1217,4 +1218,180 @@ TEST_F(BotTest, TimeCli) {
   EXPECT_FALSE(bot.hasOption(BOT_OPT_TIME));
   EXPECT_EQ(cli("bot time on"), "OK - time on");
   EXPECT_EQ(cli("bot time"), "Err - usage: bot time on|off");
+}
+
+// ---------------------------------------------------------------- distance, display
+
+struct GeoBotTest : public BotTest {
+  // sender north of a repeater north of the bot (made-up coordinates)
+  const int32_t S_LAT = 40200000, S_LON = -100000000;
+  const int32_t R_LAT = 40100000, R_LON = -100050000;
+  const int32_t B_LAT = 40000000, B_LON = -100000000;
+
+  void armGeo() {
+    arm();
+    bot.setOption(BOT_OPT_SPLIT, true);
+    bot.setOption(BOT_OPT_NAMES, true);
+    bot.setOption2(BOT_OPT2_DIST_OFF, false);
+    bot.setSelfLocation(B_LAT, B_LON);
+    bot.onRepeaterAdvert(key3(0x1A, 0x2B, 0x02).data(), "Downtown", R_LAT, R_LON);
+  }
+};
+
+TEST_F(GeoBotTest, DistanceWhenEveryPointIsKnown) {
+  armGeo();
+  bot.onLocatedAdvert("Alice", S_LAT, S_LON);
+  feed("Alice", "test", 2, { 0x1A, 0x2B });
+  ASSERT_EQ(all_sent.size(), 2u);
+  EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 1 hop | 14.8mi");
+  EXPECT_EQ(all_sent[1].first, "NodeName: @[Alice]\n1A2B: Downtown");
+}
+
+TEST_F(GeoBotTest, UnknownSenderOrHopGivesApproximateDistance) {
+  armGeo();
+  EXPECT_EQ(cli("bot units km"), "OK - units km");
+  feed("Alice", "test", 2, { 0x1A, 0x2B });
+  EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 1 hop | ~11.9km");
+  EXPECT_EQ(cli("bot units mi"), "OK - units mi");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  bot.onLocatedAdvert("Alice", S_LAT, S_LON);
+  feed("Alice", "test", 2, { 0x1A, 0x2B, 0x99, 0x99 });
+  EXPECT_EQ(all_sent[2].first, "NodeName: @[Alice] | 2 hops | ~14.8mi");
+}
+
+TEST_F(GeoBotTest, NothingAddedWithFewerThanTwoPointsOrWhenOff) {
+  armGeo();
+  feed("Alice", "test");                       // direct, sender unknown: only the bot is located
+  ASSERT_EQ(all_sent.size(), 1u);
+  EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | direct");
+
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  bot.onLocatedAdvert("Alice", S_LAT, S_LON);
+  feed("Alice", "test");
+  EXPECT_EQ(all_sent[1].first, "NodeName: @[Alice] | direct | 13.8mi");
+
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  EXPECT_EQ(cli("bot dist off"), "OK - dist off");
+  feed("Alice", "test", 2, { 0x1A, 0x2B });
+  ASSERT_EQ(all_sent.size(), 4u);
+  EXPECT_EQ(all_sent[2].first, "NodeName: @[Alice] | 1 hop");
+  EXPECT_EQ(all_sent[3].first, "NodeName: @[Alice]\n1A2B: Downtown");
+}
+
+TEST_F(GeoBotTest, CompactLayoutAppendsDistanceLine) {
+  armGeo();
+  bot.setOption(BOT_OPT_SPLIT, false);
+  bot.onLocatedAdvert("Alice", S_LAT, S_LON);
+  feed("Alice", "test", 2, { 0x1A, 0x2B });
+  ASSERT_EQ(all_sent.size(), 1u);
+  const std::string& t = all_sent[0].first;
+  EXPECT_EQ(t.substr(t.size() - 7), "\n14.8mi") << t;
+}
+
+TEST_F(GeoBotTest, RepeaterLocationSurvivesReloadAndAdvertWithoutOne) {
+  armGeo();
+  bot.onRepeaterAdvert(key3(0x1A, 0x2B, 0x02).data(), "Downtown");   // no location this time
+  flushSave();
+  RepeaterNames loaded;
+  loaded.load(&fs);
+  int32_t lat = 0, lon = 0;
+  uint8_t hop[2] = { 0x1A, 0x2B };
+  ASSERT_TRUE(loaded.location(hop, 2, &lat, &lon));
+  EXPECT_EQ(lat, R_LAT);
+  EXPECT_EQ(lon, R_LON);
+}
+
+TEST_F(GeoBotTest, OlderNamesFileWithoutLocationsStillLoads) {
+  // version 1: 16-byte entries (3-byte key + 13-byte name)
+  std::vector<uint8_t> f = { 'B', 'O', 'T', 'N', 1, 1, 0x54, 0x38, 0x01 };
+  char name[13] = "Ridge Top";
+  f.insert(f.end(), name, name + 13);
+  uint16_t crc = crc16_ccitt(f.data(), f.size());
+  f.push_back((uint8_t)(crc & 0xFF));
+  f.push_back((uint8_t)(crc >> 8));
+  fs.files[RNAMES_FILE].assign(f.begin(), f.end());
+  RepeaterNames loaded;
+  loaded.load(&fs);
+  uint8_t hop[2] = { 0x54, 0x38 };
+  ASSERT_NE(loaded.lookup(hop, 2), nullptr);
+  EXPECT_STREQ(loaded.lookup(hop, 2), "Ridge Top");
+  int32_t lat, lon;
+  EXPECT_FALSE(loaded.location(hop, 2, &lat, &lon));
+}
+
+TEST_F(GeoBotTest, OptionsRoundTripAndOldRecordsMeanDefaults) {
+  armGeo();
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi");
+  cli("bot dist off"); cli("bot screen off"); cli("bot units km");
+  flushSave();
+  ChatBot again;
+  again.begin(&fs, this, sendFn, jitterFn);
+  CliReplyBuf buf;
+  botCLI(again, "opts", buf.reply());
+  EXPECT_STREQ(buf.reply(), "bot opts: dist off, screen off, units km");
+  EXPECT_EQ(cli("bot dist maybe"), "Err - usage: bot dist on|off");
+  EXPECT_EQ(cli("bot units furlongs"), "Err - usage: bot units mi|km");
+}
+
+TEST_F(GeoBotTest, ScreenShowsCounterAndRecentTestsAndWakes) {
+  char lines[4][24];
+  EXPECT_EQ(bot.screenLines(lines, 4), 0);          // bot off: stock screen
+  armGeo();
+  ASSERT_EQ(bot.screenLines(lines, 4), 2);
+  EXPECT_STREQ(lines[0], "Tests: 0 (0 all)");
+  EXPECT_STREQ(lines[1], "Waiting for a test");
+  EXPECT_FALSE(bot.takeScreenWake());
+
+  snr_q = -30;
+  feed("Alice", "test", 2, { 0x1A, 0x2B });
+  EXPECT_TRUE(bot.takeScreenWake());
+  EXPECT_FALSE(bot.takeScreenWake());
+  g_mock_millis += 5 * 60000;
+  snr_q = 26;
+  feed("LongSenderName", "test");
+  g_mock_millis += 2 * 60000 + 2000;   // replies go out after their jitter
+  EXPECT_TRUE(bot.takeScreenWake());
+  ASSERT_EQ(bot.screenLines(lines, 4), 3);
+  EXPECT_STREQ(lines[0], "Tests: 2 (2 all)");
+  EXPECT_STREQ(lines[1], "LongSend 0h 6 2m");
+  EXPECT_STREQ(lines[2], "Alice 1h -7 7m");
+
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "help");                            // not a test: not counted
+  EXPECT_EQ(bot.getAnsweredBoot(), 2u);
+
+  EXPECT_EQ(cli("bot screen off"), "OK - screen off");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Alice", "test");
+  EXPECT_FALSE(bot.takeScreenWake());
+  EXPECT_EQ(bot.screenLines(lines, 4), 0);
+  EXPECT_EQ(bot.getAnsweredBoot(), 3u);             // still counted for `bot stats`
+}
+
+TEST_F(GeoBotTest, LifetimeCounterIsSavedRarelyAndSurvivesReboot) {
+  armGeo();
+  feed("Alice", "test");
+  bot.loop(&fs);
+  EXPECT_FALSE(fs.exists(BOT_STATS_FILE));          // not on every test: flash wear
+  g_mock_millis += BOT_STATS_SAVE_MS + 1;
+  bot.loop(&fs);
+  ASSERT_TRUE(fs.exists(BOT_STATS_FILE));
+  ChatBot again;
+  again.begin(&fs, this, sendFn, jitterFn);
+  EXPECT_EQ(again.getAnsweredBoot(), 0u);
+  EXPECT_EQ(again.getAnsweredTotal(), 1u);
+  EXPECT_EQ(cli("bot stats"), "bot stats: answered 1 (1 all), yielded 0, cooled 0, repeater names 1");
+  fs.files[BOT_STATS_FILE][5] ^= 0x40;              // corrupt: counter restarts, nothing else breaks
+  ChatBot third;
+  third.begin(&fs, this, sendFn, jitterFn);
+  EXPECT_EQ(third.getAnsweredTotal(), 0u);
+}
+
+TEST(GeoUtilTest, DistanceAndFormatting) {
+  EXPECT_NEAR(geoDistanceM(40000000, -100000000, 41000000, -100000000), 111195.0, 50.0);
+  char out[16];
+  geoFormatDistance(out, sizeof(out), 1609.344 * 12.34, false);
+  EXPECT_STREQ(out, "12.3mi");
+  geoFormatDistance(out, sizeof(out), 950.0, true);
+  EXPECT_STREQ(out, "1.0km");
 }

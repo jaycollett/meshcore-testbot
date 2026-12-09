@@ -32,6 +32,10 @@ it for shared community channels:
    heard first, ours is dropped. Two bots on one channel then cost one reply.
 3. **Per-sender cooldown** (`bot cooldown <s>`, default 30 s), so one person
    spamming `test` cannot keep the bot transmitting.
+1. **Distance** (`bot dist on|off`, `bot units mi|km`, default on): the path
+   length in the summary when node locations are known from adverts.
+1. **Test counter on the display** (`bot screen on|off`, default on): tests
+   answered and the last three, with no airtime cost.
 4. **Custom trigger word** (`bot trigger <word>`), answered like `test`.
 5. **Repeat is off by default** on a fresh install, so the node is a bot only.
    `set repeat on` makes it a repeater too.

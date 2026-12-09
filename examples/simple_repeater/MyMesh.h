@@ -209,6 +209,7 @@ public:
   const char* getBuildDate() override { return FIRMWARE_BUILD_DATE; }
   const char* getRole() override { return "repeater"; }
   const char* getNodeName() { return _prefs.node_name; }
+  ChatBot& getBot() { return bot; }
   NodePrefs* getNodePrefs() {
     return &_prefs;
   }

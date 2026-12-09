@@ -117,6 +117,8 @@ A bot on a shared channel spends everyone's airtime, so this one is careful:
 | Repeater names instead of hex | on | `bot names on\|off` |
 | Yield to other bots | on | `bot yield on\|off` |
 | Set the clock from the mesh | on | `bot time on\|off` |
+| Show distance (when locations are known) | on, miles | `bot dist on\|off`, `bot units mi\|km` |
+| Show the test counter and last tests on the screen | on | `bot screen on\|off` |
 | Per-person cooldown | 30 s | `bot cooldown <0–3600>` |
 | Also act as a repeater | off | `set repeat on\|off` |
 
@@ -134,6 +136,10 @@ All of these are also in the setup page's form, and settings survive a reboot.
 ## FAQ
 
 **Is this companion firmware?** No. It's repeater firmware with the bot built in, which is why it runs on its own. Keep your phone's companion node as it is and flash a second board for the bot.
+
+**How does it know the distance?** From locations in announcements: the sender's, each repeater's and the bot's own (set it on the setup page under Advanced, or with `set lat` and `set lon`). The summary then ends with the path length, for example `| 12.3mi`. A leading `~` means some points had no location, and nothing is added when fewer than two are known. It adds a few characters to a message the bot sends anyway.
+
+**What does the screen show?** On boards with a display: the number of tests answered since power-up and in total, plus the last three (who, hops, signal, how long ago). The screen lights for 20 seconds when a test is answered.
 
 **Why is the SNR only the "last hop"?** The bot can only measure the radio it heard directly. For a direct message (`0h`) that's you. Otherwise it's the last repeater on the path.
 

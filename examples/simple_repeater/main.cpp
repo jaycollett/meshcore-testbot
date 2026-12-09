@@ -17,6 +17,13 @@ void halt() {
   while (1) ;
 }
 
+#ifdef DISPLAY_CLASS
+static int botScreenLines(void* ctx, char lines[][24], int max) {
+  (void)ctx;
+  return the_mesh.getBot().screenLines(lines, max);
+}
+#endif
+
 static char command[160];
 #ifdef ETHERNET_ENABLED
 static char ethernet_command[160];
@@ -103,6 +110,7 @@ void setup() {
 
 #ifdef DISPLAY_CLASS
   ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION, "< Repeater >");
+  ui_task.setExtraLines(botScreenLines, NULL);   // test bot: counter and recent tests
 #endif
 
 #ifdef ETHERNET_ENABLED
@@ -193,6 +201,7 @@ void loop() {
   the_mesh.loop();
   sensors.loop();
 #ifdef DISPLAY_CLASS
+  if (the_mesh.getBot().takeScreenWake()) ui_task.wake();   // a test was answered
   ui_task.loop();
 #endif
   rtc_clock.tick();

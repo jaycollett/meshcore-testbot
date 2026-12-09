@@ -98,6 +98,16 @@ long UITask::renderCurrScreen() {
     _display->setColor(UIColor::primary_txt);
     _display->print(_node_prefs->node_name);
 
+    char extra[4][24];
+    int n_extra = _extra_lines ? _extra_lines(_extra_ctx, extra, 4) : 0;
+    if (n_extra > 0) {
+      for (int i = 0; i < n_extra; i++) {
+        _display->setCursor(0, 14 + i * 12);
+        _display->print(extra[i]);
+      }
+      return 1000;
+    }
+
     // freq / sf
     _display->setCursor(0, 20);
     sprintf(tmp, "FREQ: %06.3f SF%d", _node_prefs->freq, _node_prefs->sf);
@@ -109,6 +119,13 @@ long UITask::renderCurrScreen() {
     _display->print(tmp);
   }
   return 1000;   // 1 sec interval
+}
+
+void UITask::wake() {
+  if (_powering_off_at > 0) return;
+  if (!_display->isOn()) _display->turnOn();
+  _auto_off = millis() + AUTO_OFF_MILLIS;
+  _next_refresh = 0;   // redraw now
 }
 
 void UITask::loop() {

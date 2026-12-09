@@ -25,7 +25,7 @@ void RepeaterNames::shorten(const char* in, char* out) {
   out[n] = 0;
 }
 
-void RepeaterNames::learn(const uint8_t* pub_key, const char* name) {
+void RepeaterNames::learn(const uint8_t* pub_key, const char* name, int32_t lat, int32_t lon) {
   if (pub_key == NULL || name == NULL) return;
   char shortname[RNAMES_NAME_MAX + 1];
   shorten(name, shortname);
@@ -43,6 +43,12 @@ void RepeaterNames::learn(const uint8_t* pub_key, const char* name) {
       strcpy(slots[slot].name, shortname);
       save_flag.markDirty();
     }
+    // an advert without a location does not erase one we already know
+    if ((lat || lon) && (slots[slot].lat != lat || slots[slot].lon != lon)) {
+      slots[slot].lat = lat;
+      slots[slot].lon = lon;
+      save_flag.markDirty();
+    }
     return;
   }
   for (int i = 0; i < RNAMES_SLOTS; i++) {        // free slot, else least recently heard
@@ -52,20 +58,35 @@ void RepeaterNames::learn(const uint8_t* pub_key, const char* name) {
   memset(&slots[slot], 0, sizeof(slots[slot]));
   memcpy(slots[slot].key, pub_key, 3);
   strcpy(slots[slot].name, shortname);
+  slots[slot].lat = lat;
+  slots[slot].lon = lon;
   used[slot] = true;
   last_seen[slot] = now;
   save_flag.markDirty();
 }
 
-const char* RepeaterNames::lookup(const uint8_t* hop, uint8_t len) const {
-  if (hop == NULL || len == 0 || len > 3) return NULL;
-  const char* found = NULL;
+int RepeaterNames::find(const uint8_t* hop, uint8_t len) const {
+  if (hop == NULL || len == 0 || len > 3) return -1;
+  int found = -1;
   for (int i = 0; i < RNAMES_SLOTS; i++) {
     if (!used[i] || memcmp(slots[i].key, hop, len) != 0) continue;
-    if (found && strcmp(found, slots[i].name) != 0) return NULL;   // ambiguous prefix
-    found = slots[i].name;
+    if (found >= 0) return -1;   // two known repeaters share this prefix
+    found = i;
   }
   return found;
+}
+
+const char* RepeaterNames::lookup(const uint8_t* hop, uint8_t len) const {
+  int i = find(hop, len);
+  return i < 0 ? NULL : slots[i].name;
+}
+
+bool RepeaterNames::location(const uint8_t* hop, uint8_t len, int32_t* lat, int32_t* lon) const {
+  int i = find(hop, len);
+  if (i < 0 || (slots[i].lat == 0 && slots[i].lon == 0)) return false;
+  *lat = slots[i].lat;
+  *lon = slots[i].lon;
+  return true;
 }
 
 int RepeaterNames::count() const {
@@ -75,7 +96,8 @@ int RepeaterNames::count() const {
 }
 
 // ---------------------------------------------------------------- persistence
-// File: magic(4) version(1) count(1) entries(count*16) crc16(2).
+// File: magic(4) version(1) count(1) entries(count*24) crc16(2).
+// Version 1 files (16-byte entries: key and name, no location) still load.
 
 static bool namesWrite(File& f, void* ctx) {
   const RepeaterNames& rn = *(const RepeaterNames*)ctx;
@@ -105,18 +127,21 @@ static int namesRead(File& f, RepeaterNameEntry* out) {
     if (got <= 0) break;
     n += (size_t)got;
   }
-  if (n < 8 || memcmp(all, RNAMES_MAGIC, 4) != 0 || all[4] != RNAMES_VERSION) return -1;
+  if (n < 8 || memcmp(all, RNAMES_MAGIC, 4) != 0 || (all[4] != RNAMES_VERSION && all[4] != 1)) return -1;
+  const size_t esize = all[4] == 1 ? 16 : sizeof(RepeaterNameEntry);
   int count = all[5];
   if (count > RNAMES_SLOTS) return -1;
-  size_t payload = 6 + (size_t)count * sizeof(RepeaterNameEntry);
+  size_t payload = 6 + (size_t)count * esize;
   if (n != payload + 2) return -1;
   uint16_t crc;
   memcpy(&crc, all + payload, 2);
   if (crc != crc16_ccitt(all, payload)) return -1;
   for (int i = 0; i < count; i++) {
-    const RepeaterNameEntry* e = (const RepeaterNameEntry*)(all + 6 + i * sizeof(RepeaterNameEntry));
-    if (memchr(e->name, 0, sizeof(e->name)) == NULL || e->name[0] == 0) return -1;
-    if (out) memcpy(&out[i], e, sizeof(*e));
+    RepeaterNameEntry e;
+    memset(&e, 0, sizeof(e));
+    memcpy(&e, all + 6 + i * esize, esize);
+    if (memchr(e.name, 0, sizeof(e.name)) == NULL || e.name[0] == 0) return -1;
+    if (out) out[i] = e;
   }
   return count;
 }

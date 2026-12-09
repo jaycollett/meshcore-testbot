@@ -799,9 +799,13 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
   // test bot: remember repeater (and room server) names for path replies
   if (bot.isEnabled()) {
     AdvertDataParser parser(app_data, app_data_len);
-    if (parser.isValid() && parser.hasName() &&
-        (parser.getType() == ADV_TYPE_REPEATER || parser.getType() == ADV_TYPE_ROOM)) {
-      bot.onRepeaterAdvert(id.pub_key, parser.getName());
+    if (parser.isValid() && parser.hasName()) {
+      const bool located = parser.hasLatLon();
+      const int32_t lat = located ? parser.getIntLat() : 0, lon = located ? parser.getIntLon() : 0;
+      if (parser.getType() == ADV_TYPE_REPEATER || parser.getType() == ADV_TYPE_ROOM) {
+        bot.onRepeaterAdvert(id.pub_key, parser.getName(), lat, lon);
+      }
+      if (located) bot.onLocatedAdvert(parser.getName(), lat, lon);   // for the distance in replies
     }
   }
 }
@@ -814,6 +818,7 @@ int MyMesh::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channel
 
 void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel,
                              uint8_t* data, size_t len) {
+  bot.setSelfLocation((int32_t)(_prefs.node_lat * 1e6), (int32_t)(_prefs.node_lon * 1e6));
   bot.onGroupData(packet, type, channel, data, len, recv_pkt_region, _prefs.node_name);
 }
 
