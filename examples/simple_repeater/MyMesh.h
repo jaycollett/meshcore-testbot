@@ -38,6 +38,7 @@
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
 #include "ChatBot.h"
+#include "MeshTime.h"
 
 #ifdef WITH_BRIDGE
 extern AbstractBridge* bridge;
@@ -99,6 +100,7 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint32_t last_read_time;
   RateLimiter discover_limiter, anon_limiter;
   ChatBot bot;   // channel test bot (TESTBOT.md)
+  MeshTime mesh_time;
   uint32_t pending_discover_tag;
   unsigned long pending_discover_until;
   bool region_load_active;

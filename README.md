@@ -116,6 +116,7 @@ A bot on a shared channel spends everyone's airtime, so this one is careful:
 | List every route ("heard via") | on | `bot heard on\|off` |
 | Repeater names instead of hex | on | `bot names on\|off` |
 | Yield to other bots | on | `bot yield on\|off` |
+| Set the clock from the mesh | on | `bot time on\|off` |
 | Per-person cooldown | 30 s | `bot cooldown <0–3600>` |
 | Also act as a repeater | off | `set repeat on\|off` |
 
@@ -137,6 +138,8 @@ All of these are also in the setup page's form, and settings survive a reboot.
 **Why is the SNR only the "last hop"?** The bot can only measure the radio it heard directly. For a direct message (`0h`) that's you. Otherwise it's the last repeater on the path.
 
 **Why are some hops still hex codes?** Names come from repeater announcements (adverts). Many repeaters only announce across the mesh every 12 to 48 hours, so names fill in over the first day. They're saved, so they survive a reboot. A hop stays hex when two known repeaters share the same short code, because then the bot can't tell them apart.
+
+**Does it need its clock set after every reboot?** No. Boards like the Heltec have no clock battery, so they wake up with an old date. The bot sets its own clock once three other nodes on the mesh agree on the time, and until then it stamps each reply with the time of the test it's answering. No time zone setting is needed, because MeshCore apps show times in your phone's zone.
 
 **Hashtag or private channel?** Both work. Hashtag channel keys come from the name. For a private channel, copy the hex key from the MeshCore app's channel share screen.
 

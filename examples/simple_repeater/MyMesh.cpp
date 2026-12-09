@@ -788,6 +788,14 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
     }
   }
 
+  // test bot: a clockless node takes its time from adverts that agree
+  if (bot.isEnabled() && bot.hasOption(BOT_OPT_TIME)) {
+    uint32_t new_time;
+    if (mesh_time.onAdvert(id.pub_key, timestamp, millis(), getRTCClock()->getCurrentTime(), &new_time)) {
+      getRTCClock()->setCurrentTime(new_time);
+    }
+  }
+
   // test bot: remember repeater (and room server) names for path replies
   if (bot.isEnabled()) {
     AdvertDataParser parser(app_data, app_data_len);
@@ -812,11 +820,9 @@ void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::Gro
 // Test bot replies are ordinary flooded group texts. MyMesh owns the timestamp
 // and the RNG; ChatBot owns the text and the channel secret.
 // A node with no RTC and no GPS boots in the past; replies stamped with that
-// clock show up in apps with a nonsense date. Until the clock is set (`time`,
-// `clock sync`, GPS), stamp replies from the request's own timestamp.
-#ifndef BOT_MIN_VALID_EPOCH
-#define BOT_MIN_VALID_EPOCH 1735689600UL   // 2025-01-01
-#endif
+// clock show up in apps with a nonsense date. A reply cannot predate its
+// request, so when our clock is behind the request's own timestamp (plus the
+// time since it arrived), stamp the reply with that.
 
 static bool botSend(void* ctx, const uint8_t* secret, uint8_t chan_hash, uint8_t radio_profile,
                     uint32_t delay_ms, const char* text, size_t text_len,
@@ -829,7 +835,7 @@ static bool botSend(void* ctx, const uint8_t* secret, uint8_t chan_hash, uint8_t
   memcpy(chan.secret, secret, sizeof(chan.secret));
   uint8_t msg[BOT_REPLY_BUF];
   uint32_t ts = m->getRTCClock()->getCurrentTime();
-  if (ts < BOT_MIN_VALID_EPOCH && ts_hint >= BOT_MIN_VALID_EPOCH) ts = ts_hint;
+  if (ts_hint > ts) ts = ts_hint;
   memcpy(msg, &ts, 4);
   msg[4] = 0;   // TXT_TYPE_PLAIN
   if (text_len > BOT_TEXT_MAX) text_len = BOT_TEXT_MAX;

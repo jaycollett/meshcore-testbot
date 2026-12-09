@@ -661,12 +661,13 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     if (bot.getPskLen()) snprintf(chan, sizeof(chan), "h=%02X", bot.getChanHash());
     else strcpy(chan, "(none)");
     snprintf(reply, CLI_REPLY_MAX,
-             "bot: %s, name %s, chan %s, trigger %s, layout %s, snr %s, heard %s, names %s, yield %s, cooldown %us",
+             "bot: %s, name %s, chan %s, trigger %s, layout %s, snr %s, heard %s, names %s, yield %s, time %s, cooldown %us",
              bot.isEnabled() ? "on" : "off", nm, chan,
              bot.getTrigger()[0] ? bot.getTrigger() : "(none)",
              bot.hasOption(BOT_OPT_SPLIT) ? "split" : "compact",
              bot.hasOption(BOT_OPT_SNR) ? "on" : "off", bot.hasOption(BOT_OPT_HEARD) ? "on" : "off",
              bot.hasOption(BOT_OPT_NAMES) ? "on" : "off", bot.hasOption(BOT_OPT_YIELD) ? "on" : "off",
+             bot.hasOption(BOT_OPT_TIME) ? "on" : "off",
              (unsigned)bot.getCooldown());
     return;
   }
@@ -724,9 +725,9 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
              (unsigned long)bot.getYielded(), (unsigned long)bot.getCooled(),
              bot.getNames().count());
   } else if (strcmp(verb, "snr") == 0 || strcmp(verb, "yield") == 0 || strcmp(verb, "heard") == 0 ||
-             strcmp(verb, "names") == 0) {
+             strcmp(verb, "names") == 0 || strcmp(verb, "time") == 0) {
     const uint8_t bit = verb[0] == 's' ? BOT_OPT_SNR : verb[0] == 'y' ? BOT_OPT_YIELD
-                      : verb[0] == 'h' ? BOT_OPT_HEARD : BOT_OPT_NAMES;
+                      : verb[0] == 'h' ? BOT_OPT_HEARD : verb[0] == 'n' ? BOT_OPT_NAMES : BOT_OPT_TIME;
     char* arg = nextToken(&p);
     char usage[40];
     snprintf(usage, sizeof(usage), "Err - usage: bot %s on|off", verb);
@@ -764,6 +765,6 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     bot.setCooldown((uint16_t)v);
     snprintf(reply, CLI_REPLY_MAX, "OK - cooldown %us", v);
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|cooldown|stats");
+    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|cooldown|stats");
   }
 }

@@ -12,6 +12,7 @@
 #include <algorithm>
 
 #include "ChatBot.h"
+#include "MeshTime.h"
 #include "CliUtil.h"
 #include "KeyedChannel.h"
 #include <helpers/TxtDataHelpers.h>   // TXT_TYPE_PLAIN
@@ -496,12 +497,12 @@ TEST_F(BotTest, CorruptRecordsFallBackToDefaults) {
 // ---------------------------------------------------------------- CLI
 
 TEST_F(BotTest, CliStatusOnOffNameAndChan) {
-  EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none), trigger (none), layout split, snr on, heard on, names on, yield on, cooldown 30s");
+  EXPECT_EQ(cli("bot"), "bot: off, name (node), chan (none), trigger (none), layout split, snr on, heard on, names on, yield on, time on, cooldown 30s");
   EXPECT_EQ(cli("bot on"), "OK - bot on");
   EXPECT_EQ(cli("bot name TestBot"), "OK - name set");
   EXPECT_EQ(cli("bot chan #bottest"), "OK - chan h=" + expectedChanHash());
   EXPECT_EQ(cli("bot"), "bot: on, name TestBot, chan h=" + expectedChanHash() +
-                        ", trigger (none), layout split, snr on, heard on, names on, yield on, cooldown 30s");
+                        ", trigger (none), layout split, snr on, heard on, names on, yield on, time on, cooldown 30s");
   EXPECT_EQ(cli("bot name"), "OK - name set");
   EXPECT_EQ(cli("bot chan off"), "OK - chan cleared");
   EXPECT_EQ(cli("bot off"), "OK - bot off");
@@ -527,9 +528,9 @@ TEST_F(BotTest, CliRejectsBothChanFormsAndBadValues) {
   EXPECT_EQ(cli("bot chan #"), "Err - chan name must be 1..15 chars");
   EXPECT_EQ(cli("bot chan 0123"), "Err - psk must be 32 or 64 hex digits");
   EXPECT_EQ(cli("bot name thisnameiswaytoolongtofit"), "Err - name must be 1..16 chars");
-  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|cooldown|stats");
-  EXPECT_EQ(cli("bot nonsense"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|cooldown|stats");
-  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|cooldown|stats");
+  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|cooldown|stats");
+  EXPECT_EQ(cli("bot nonsense"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|cooldown|stats");
+  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|cooldown|stats");
   EXPECT_EQ(cli("bot on junk"), "Err - usage: bot on|off");
 }
 
@@ -1165,4 +1166,55 @@ TEST_F(BotTest, RepliesCarryRequestTimestampHintAndHashSize) {
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "test");              // direct request: size 2 (fixture default)
   EXPECT_EQ(sent_hash_size, 2);
+}
+
+// ---------------------------------------------------------------- mesh time
+
+static const uint32_t T0 = 1796000000UL;   // a plausible "now"
+static const uint32_t STALE = 1715770351UL;  // boot default of a clockless board
+
+TEST(MeshTimeTest, ThreeAgreeingNodesSetTheClockForward) {
+  MeshTime mt;
+  uint32_t nt = 0;
+  EXPECT_FALSE(mt.onAdvert(key3(1, 0, 0).data(), T0, 1000, STALE, &nt));
+  EXPECT_FALSE(mt.onAdvert(key3(2, 0, 0).data(), T0 + 30, 31000, STALE + 30, &nt));
+  EXPECT_FALSE(mt.onAdvert(key3(1, 0, 0).data(), T0 + 40, 41000, STALE + 40, &nt));   // same node again: still 2
+  EXPECT_TRUE(mt.onAdvert(key3(3, 0, 0).data(), T0 + 65, 61000, STALE + 60, &nt));
+  EXPECT_NEAR((double)nt, (double)(T0 + 60), 6.0);
+  EXPECT_EQ(mt.getSyncCount(), 1u);
+}
+
+TEST(MeshTimeTest, OneBadClockCannotMoveItAndStaleStampsAreIgnored) {
+  MeshTime mt;
+  uint32_t nt = 0;
+  EXPECT_FALSE(mt.onAdvert(key3(1, 0, 0).data(), T0 + 900000, 1000, STALE, &nt));   // far future
+  EXPECT_FALSE(mt.onAdvert(key3(2, 0, 0).data(), STALE, 2000, STALE, &nt));         // unset clock
+  EXPECT_FALSE(mt.onAdvert(key3(3, 0, 0).data(), T0, 3000, STALE, &nt));
+  EXPECT_FALSE(mt.onAdvert(key3(4, 0, 0).data(), T0 + 1, 4000, STALE, &nt));        // 3 votes, only 2 agree
+  EXPECT_TRUE(mt.onAdvert(key3(5, 0, 0).data(), T0 + 2, 5000, STALE, &nt));
+  EXPECT_NEAR((double)nt, (double)(T0 + 2), 3.0);
+}
+
+TEST(MeshTimeTest, CorrectOrAheadClockIsLeftAloneThenRecheckedLater) {
+  MeshTime mt;
+  uint32_t nt = 0;
+  mt.onAdvert(key3(1, 0, 0).data(), T0, 1000, T0 + 5, &nt);
+  mt.onAdvert(key3(2, 0, 0).data(), T0, 1000, T0 + 5, &nt);
+  EXPECT_FALSE(mt.onAdvert(key3(3, 0, 0).data(), T0, 1000, T0 + 5, &nt));   // already right
+  EXPECT_EQ(mt.getSyncCount(), 0u);
+  // resting: nothing happens for 6 h even if the clock is now far behind
+  for (int i = 4; i < 9; i++)
+    EXPECT_FALSE(mt.onAdvert(key3((uint8_t)i, 0, 0).data(), T0 + 1000, 600000, STALE, &nt));
+  const uint32_t later = 1000 + MESHTIME_RECHECK_MS + 1;
+  mt.onAdvert(key3(1, 0, 0).data(), T0 + 30000, later, STALE, &nt);
+  mt.onAdvert(key3(2, 0, 0).data(), T0 + 30000, later, STALE, &nt);
+  EXPECT_TRUE(mt.onAdvert(key3(3, 0, 0).data(), T0 + 30000, later, STALE, &nt));
+  EXPECT_EQ(nt, T0 + 30000);
+}
+
+TEST_F(BotTest, TimeCli) {
+  EXPECT_EQ(cli("bot time off"), "OK - time off");
+  EXPECT_FALSE(bot.hasOption(BOT_OPT_TIME));
+  EXPECT_EQ(cli("bot time on"), "OK - time on");
+  EXPECT_EQ(cli("bot time"), "Err - usage: bot time on|off");
 }

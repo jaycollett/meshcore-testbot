@@ -40,7 +40,8 @@
 #define BOT_OPT_HEARD         0x04 // list every copy of the request heard (last hop + SNR)
 #define BOT_OPT_NAMES         0x08 // show repeater names (learned from adverts) instead of hex
 #define BOT_OPT_SPLIT         0x10 // two messages: a one-line summary, then one hop per line
-#define BOT_OPT_ALL           (BOT_OPT_SNR | BOT_OPT_YIELD | BOT_OPT_HEARD | BOT_OPT_NAMES | BOT_OPT_SPLIT)
+#define BOT_OPT_TIME          0x20 // set the clock from the mesh after boot (MeshTime.h)
+#define BOT_OPT_ALL           (BOT_OPT_SNR | BOT_OPT_YIELD | BOT_OPT_HEARD | BOT_OPT_NAMES | BOT_OPT_SPLIT | BOT_OPT_TIME)
 
 // Split layout: the hop list follows the summary after this delay, so the
 // two packets do not collide on air.

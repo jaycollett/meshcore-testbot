@@ -136,6 +136,7 @@
     <label class="check"><input id="heardOn" type="checkbox" checked><span><b>List every route ("heard via")</b>When a test arrives by more than one route, list each route's last repeater and its signal.</span></label>
     <label class="check"><input id="namesOn" type="checkbox" checked><span><b>Show repeater names</b>Use names learned from repeater announcements instead of hex codes. Names fill in as repeaters announce themselves, which can take up to a day.</span></label>
     <label class="check"><input id="yieldOn" type="checkbox" checked><span><b>Be polite to other bots</b>If another bot already answered, stay quiet.</span></label>
+    <label class="check"><input id="timeOn" type="checkbox" checked><span><b>Keep the clock set from the mesh</b>After a reboot the node sets its own date and time once three other nodes agree on it. No time zone needed: apps show times in your local zone.</span></label>
     <label class="check"><input id="repeatOn" type="checkbox"><span><b>Also work as a repeater</b>Leave off for a bot only. Turn on only if your mesh wants another repeater here.</span></label>
 
     <details>
@@ -283,6 +284,7 @@
     $('trigger').value = f.trigger && f.trigger !== '(none)' ? f.trigger : '';
     $('snrOn').checked = f.snr !== 'off';
     $('heardOn').checked = f.heard !== 'off';
+    $('timeOn').checked = f.time !== 'off';
     $('layout').value = f.layout === 'compact' ? 'compact' : 'split';
     $('namesOn').checked = f.names !== 'off';
     $('yieldOn').checked = f.yield !== 'off';
@@ -405,6 +407,7 @@
     out.push('bot heard ' + ($('heardOn').checked ? 'on' : 'off'));
     out.push('bot names ' + ($('namesOn').checked ? 'on' : 'off'));
     out.push('bot yield ' + ($('yieldOn').checked ? 'on' : 'off'));
+    out.push('bot time ' + ($('timeOn').checked ? 'on' : 'off'));
     const cd = parseInt($('cooldown').value, 10);
     if (!(cd >= 0 && cd <= 3600)) return fail('Cooldown must be 0 to 3600 seconds.');
     out.push('bot cooldown ' + cd);
