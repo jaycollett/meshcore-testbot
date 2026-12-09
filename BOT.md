@@ -180,8 +180,9 @@ answered. No other state is persisted.
   (1, 2 or 3 bytes), so they travel the way the request did whatever this
   node's own `path.hash.mode` is.
 - **Split layout sender**: the hop-list message starts with the bot's name
-  (`TestBot: 1A2B: Downtown`), because apps show the text before the first
-  `: ` as the sender.
+  and mentions the requester again (`TestBot: @[Alice]`, then the hops), because
+  apps show the text before the first `: ` as the sender, and so both messages
+  notify the person who asked.
 
 ## Limits
 

@@ -190,8 +190,10 @@ void ChatBot::sendSplit() {
 
   // Apps read a channel text as "<sender>: <text>", so the hop list carries
   // the bot's name too; otherwise "1A2B: Downtown" would show as from "1A2B".
+  // It also mentions the requester again, so both messages notify them and
+  // stay tied together when several people test at once.
   char second[BOT_TEXT_MAX + 1];
-  snprintf(second, sizeof(second), "%s", pending.name);
+  snprintf(second, sizeof(second), "%s", pending.head);   // "<name>: @[<sender>]", then the lines
   const size_t prefix_len = strlen(second);
   bool cut = false;
   static const char hex[] = "0123456789ABCDEF";

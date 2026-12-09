@@ -182,7 +182,14 @@
 
   // ---------- serial CLI
   let port = null, reader = null, writer = null, buf = '', waiter = null;
-  const log = (s) => { const el = $('log'); el.textContent += s; el.scrollTop = el.scrollHeight; };
+  let secret = '';   // a password just sent: never show it in the console log
+  const log = (s) => {
+    const el = $('log');
+    let t = el.textContent + s;
+    if (secret) t = t.split(secret).join('••••');
+    el.textContent = t;
+    el.scrollTop = el.scrollHeight;
+  };
 
   async function readLoop() {
     const dec = new TextDecoder();
@@ -338,7 +345,7 @@
     let out = 'You:  ' + (t || 'test') + '\n';
     if ($('layout').value === 'split') {
       out += 'Bot:  ' + nm + ': @[You] | 2 hops' + (snr ? ' | snr 6.5' : '') + (hrd ? ' | heard 2x' : '') + '\n';
-      out += 'Bot:  1A2B' + (names ? ': Downtown' : '') + '\n      5438' + (names ? ': Ridge Top' : '');
+      out += 'Bot:  ' + nm + ': @[You]\n      1A2B' + (names ? ': Downtown' : '') + '\n      5438' + (names ? ': Ridge Top' : '');
       if (hrd) out += '\n      heard: ' + r1 + ' 6.5, ' + r2 + ' -2';
     } else {
       out += 'Bot:  ' + nm + ': @[You] 2h' + snr + '\n      ' + (names ? 'Downtown > Ridge Top' : '1A2B 5438');
@@ -423,6 +430,7 @@
     const errors = [];
     for (const c of plan.out) {
       $('saveStatus').textContent = 'Sending: ' + c.replace(/^password .*/, 'password ••••');
+      if (c.startsWith('password ')) secret = c.slice(9);
       const r = await cmd(c);
       if (r === null || /^(err|error)/i.test(r)) errors.push(c.split(' ').slice(0, 2).join(' ') + ': ' + (r || 'no answer'));
     }

@@ -1100,7 +1100,7 @@ TEST_F(BotTest, SplitLayoutSummaryThenOneHopPerLine) {
   ASSERT_EQ(all_sent.size(), 2u);
   EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 3 hops | snr 6.5 | heard 2x");
   EXPECT_EQ(all_sent[0].second, 0u);
-  EXPECT_EQ(all_sent[1].first, "NodeName: 1A2B: Downtown\n5438: Ridge Top\n9999\nheard: 9999 6.5, A8B4 -2");
+  EXPECT_EQ(all_sent[1].first, "NodeName: @[Alice]\n1A2B: Downtown\n5438: Ridge Top\n9999\nheard: 9999 6.5, A8B4 -2");
   EXPECT_EQ(all_sent[1].second, (uint32_t)BOT_SECOND_MSG_DELAY_MS);
 }
 
@@ -1122,7 +1122,7 @@ TEST_F(BotTest, SplitLayoutDirectAndPingSendOneMessage) {
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "test", 1, { 0x54 });
   EXPECT_EQ(all_sent[all_sent.size() - 2].first, "NodeName: @[Alice] | 1 hop | snr 10");
-  EXPECT_EQ(all_sent.back().first, "NodeName: 54");
+  EXPECT_EQ(all_sent.back().first, "NodeName: @[Alice]\n54");
 }
 
 TEST_F(BotTest, SplitLayoutLongPathIsCutWithEllipsis) {
@@ -1138,7 +1138,7 @@ TEST_F(BotTest, SplitLayoutLongPathIsCutWithEllipsis) {
   }
   feed("Alice", "test", 2, longpath);
   ASSERT_EQ(all_sent.size(), 2u);
-  EXPECT_EQ(all_sent[1].first.substr(0, 35), "NodeName: 0001: Name00\n0203: Name02");
+  EXPECT_EQ(all_sent[1].first.substr(0, 44), "NodeName: @[Alice]\n0001: Name00\n0203: Name02");
   EXPECT_LE(all_sent[1].first.size(), (size_t)BOT_TEXT_MAX);
   EXPECT_EQ(all_sent[1].first.substr(all_sent[1].first.size() - 4), "\n...");
   EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | 32 hops");
