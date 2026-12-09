@@ -1,8 +1,8 @@
 name: Test bot firmware
 
 # Unit tests on every push/PR; firmware for a few common repeater boards.
-# Pushing a tag like "testbot-v1.19.0.1" also publishes a GitHub release
-# (the version string is the part after the last "-").
+# A GitHub release is published by pushing a tag like "testbot-v1.19.0.1", or
+# by running the workflow by hand with a release version (it creates the tag).
 
 on:
   push:
@@ -10,6 +10,11 @@ on:
     tags: ['testbot-v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Publish a release, e.g. 1.19.0.1 (tag testbot-v<version>). Leave empty to only build.'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -38,7 +43,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-build-environment
       - name: Build ${{ matrix.env }}
-        run: FIRMWARE_VERSION="${GIT_TAG_VERSION}" bash build.sh build-firmware ${{ matrix.env }}
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
+        run: FIRMWARE_VERSION="${RELEASE_VERSION:-$GIT_TAG_VERSION}" bash build.sh build-firmware ${{ matrix.env }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.env }}
@@ -46,7 +53,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/testbot-v')
+    if: startsWith(github.ref, 'refs/tags/testbot-v') || inputs.release_version != ''
     needs: firmware
     runs-on: ubuntu-latest
     permissions:
@@ -59,8 +66,12 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" out/* \
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${RELEASE_VERSION}" ]; then TAG="testbot-v${RELEASE_VERSION}"; fi
+          gh release create "${TAG}" out/* \
             --repo "${GITHUB_REPOSITORY}" \
-            --title "${GITHUB_REF_NAME}" \
+            --target "${GITHUB_SHA}" \
+            --title "${TAG}" \
             --notes "Repeater firmware with the test bot. Flash the -merged.bin on a fresh ESP32 board, or the .uf2 on nRF52. See TESTBOT.md."
