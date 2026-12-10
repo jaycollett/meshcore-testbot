@@ -176,6 +176,21 @@ The full list with every detail is in [BOT.md](./BOT.md).
 | Heltec V3 | ✅ | `Heltec_v3_repeater-*-merged.bin` |
 | RAK4631 (nRF52) | config only | `RAK_4631_repeater-*.uf2` (drag onto the USB drive) |
 
+### RAK4631
+
+The setup page cannot flash a RAK4631, but flashing it takes a minute and the page still does the settings.
+
+1. Download `RAK_4631_repeater-<version>.uf2` from the [latest release](https://github.com/jaycollett/meshcore-testbot/releases/latest).
+2. Plug the board in over USB and double-press its reset button. A USB drive appears on your computer.
+3. Drag the `.uf2` file onto that drive. The board restarts with the new firmware.
+4. Open the [setup page](https://jaycollett.github.io/meshcore-testbot/), skip step 1 (flash), press **Connect** and fill in the form as for any other board. The `bot` commands work too (see [Using the command line](#using-the-command-line)).
+
+Good to know:
+
+- The `.zip` in the release is the same firmware for updating over Bluetooth with the nRF DFU app, if the board is somewhere you cannot plug in.
+- A bare RAK4631 has no screen, so the on-screen test counter does not apply. `bot stats` and `bot log` show the same information.
+- Updating later is the same drag-and-drop. Your settings are kept.
+
 ## FAQ
 
 **Is this companion firmware?** No. It's repeater firmware with the bot built in, which is why it runs on its own. Keep your phone's companion node as it is and flash a second board for the bot.
