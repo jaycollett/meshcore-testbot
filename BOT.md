@@ -25,9 +25,10 @@ reply.
 
 | Exact message | Reply |
 |---|---|
-| `test`, `path`, `mt`, `t`, `p`, `m` | mention line with hop count + the received path |
+| `path`, `p` | mention line with hop count + the received path |
+| `test`, `mt`, `t`, `m` | mention line with hop count only (`bot test full` makes these the same as `path`) |
 | `ping` | mention line only |
-| `help`, `h` | `Commands: ping, test` |
+| `help`, `h` | `Commands: ping, test, path` |
 | anything else | no reply |
 
 Example replies, with `bot name TestBot` and a sender named Alice whose packet
@@ -43,7 +44,7 @@ TestBot: @[Alice]
 ```
 
 ```
-Commands: ping, test
+Commands: ping, test, path
 ```
 
 A direct (0-hop) request prints `0h` on the first line and `direct` in place of
@@ -75,6 +76,7 @@ place, keeping these defaults):
 | `bot heard on\|off` | on | "Heard via": every copy of the request that reached this node (the mesh normally drops duplicates; the bot counts them first) is listed by last hop with its best SNR, strongest first: `heard 3x: 5438 6.5, A8B4 -2, direct 9`. Only added when more than one copy arrived; at most 6 hops listed. |
 | `bot names on\|off` | on | Path hops and heard-via hops are shown by repeater name (learned from signature-verified repeater/room adverts, shortened to 12 chars, saved in `/bot_names`, 64 kept) instead of hex, joined by ` > `. A hop stays hex when unknown or when two known repeaters share that prefix. |
 | `bot trigger <word>` | none | One extra trigger word (1-15 chars, no spaces, case-insensitive) answered exactly like `test`. The built-in triggers keep working. `bot trigger` or `bot trigger off` clears it. |
+| `bot test brief\|full` | brief | **brief**: `test`, `t`, `m`, `mt` and the custom trigger get the summary only (one message, no hop list and no heard-via list; the summary still says `heard 2x`). `path` and `p` always get the full reply. **full**: every alias gets the full reply. |
 | `bot dist on\|off` | on | Distance: when at least two points of the route have a known location, the path length is added (`\| 12.3mi` in the split summary, its own line in compact). Points are the sender (from its advert, matched by name, last 16 in RAM), each hop (from repeater/room adverts, saved with the names) and this node (`set lat` / `set lon`). A trailing `+` (`12.3mi+`) means at least one point, usually the sender, had no known location: the figure covers only the known stretch, so the real path is at least that long. |
 | `bot units mi\|km` | mi | Unit for the distance. |
 | `bot screen on\|off` | on | Boards with a display show `Tests: <since boot> (<all time>)` and the last three answered tests (`<sender> <hops>h <snr> <age>`) below the node name, and the display wakes for 20 s on each answered test. Off restores the stock screen. The all-time count is saved to `/bot_stats` at most every 30 minutes. |
@@ -108,7 +110,7 @@ line.
 channel, `(key)` for a private channel (its key is never shown) or `(none)`:
 
 ```
-bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan #mytest
+bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan #mytest, test brief
 ```
 
 The status line:
@@ -158,6 +160,7 @@ bot layout split | compact     summary + hop list, or one message
 bot heard on | off             list every route a request arrived by
 bot time on | off              set the clock from the mesh after boot
 bot names on | off             repeater names instead of hex in paths
+bot test brief | full          what "test" replies with (path is always full)
 bot dist on | off              path length in replies when locations are known
 bot units mi | km              distance unit
 bot screen on | off            test counter and recent tests on the display
@@ -180,7 +183,7 @@ bot: off, name (node), chan (none)
 Errors:
 
 ```
-Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats
+Err - usage: on|off|name|chan|trigger|test|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats
 Err - name must be 1..16 chars
 Err - usage: chan #<name>|<psk-hex> | chan off
 Err - chan name must be 1..15 chars

@@ -61,6 +61,7 @@ private:
     uint8_t pkt_hash[MAX_HASH_SIZE];  // identifies every copy of the request
     // split layout needs the raw facts, composed at send time
     uint8_t kind;                     // BotReply
+    bool brief;                       // summary only: no hop list, no heard-via list
     char head[32 + BOT_SENDER_MAX + 8];  // "<name>: @[<sender>]" (the name may be a 31-char node name)
     char name[40];                    // "<name>: " (node names can be up to 31 chars)
     int8_t snr_q;

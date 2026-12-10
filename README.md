@@ -87,9 +87,10 @@ See [TESTBOT.md](./TESTBOT.md) for every option.
 
 | Message (whole message, any case) | Reply |
 |---|---|
-| `test` · `path` · `t` · `p` · `m` · `mt` · *your trigger word* | `@[You] \| 2 hops \| snr 6.5 \| heard 2x`, then the hop list |
+| `test` · `t` · `m` · `mt` · *your trigger word* | `@[You] \| 2 hops \| snr 6.5 \| heard 2x` (one short message) |
+| `path` · `p` | the same summary, then a second message with the hop list |
 | `ping` | `@[You] \| snr 6.5` |
-| `help` | `Commands: ping, test` |
+| `help` | `Commands: ping, test, path` |
 | anything else, including `testing 123` | *(nothing)* |
 
 ## Built to be a good neighbor
@@ -112,6 +113,7 @@ A bot on a shared channel spends everyone's airtime, so this one is careful:
 | Test channel | none | `bot chan #name` or `bot chan <hex key>` |
 | Extra trigger word | none | `bot trigger <word>` |
 | Reply name | node name | `bot name <name>` |
+| What `test` replies with | summary only | `bot test brief\|full` (`full` = same as `path`) |
 | Reply layout | two messages | `bot layout split\|compact` |
 | Signal (SNR) in replies | on | `bot snr on\|off` |
 | List every route ("heard via") | on | `bot heard on\|off` |

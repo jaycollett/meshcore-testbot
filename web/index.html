@@ -131,6 +131,13 @@
       <option value="compact">One compact message</option>
     </select>
 
+    <label for="testMode">What "test" replies with</label>
+    <select id="testMode">
+      <option value="brief">A quick summary only (less airtime)</option>
+      <option value="full">The summary and the hop list, same as "path"</option>
+    </select>
+    <p class="hint">"path" always replies with the summary and the hop list.</p>
+
     <label class="check"><input id="botOn" type="checkbox" checked><span><b>Bot on</b>Answer test messages on the channel above.</span></label>
     <label class="check"><input id="snrOn" type="checkbox" checked><span><b>Include signal (SNR)</b>Shows how well the bot heard the last hop.</span></label>
     <label class="check"><input id="heardOn" type="checkbox" checked><span><b>List every route ("heard via")</b>When a test arrives by more than one route, list each route's last repeater and its signal.</span></label>
@@ -323,6 +330,8 @@
     $('distOn').checked = o.dist !== 'off';
     $('screenOn').checked = o.screen !== 'off';
     $('units').value = o.units === 'km' ? 'km' : 'mi';
+    current.hasTestMode = o.test !== undefined;
+    if (current.hasTestMode) $('testMode').value = o.test === 'full' ? 'full' : 'brief';
     current.hasBudget = o.budget !== undefined;
     // a hashtag channel's name is stored on the node; a private key never is
     if (o.chan && o.chan.startsWith('#')) { $('chanKind').value = 'hash'; $('chanName').value = o.chan; }
@@ -373,7 +382,7 @@
     updateKey();
   });
   $('layout').addEventListener('change', updatePreview);
-  for (const id of ['nodeName', 'botName', 'trigger', 'snrOn', 'heardOn', 'namesOn', 'chanName', 'distOn', 'units']) {
+  for (const id of ['nodeName', 'botName', 'trigger', 'snrOn', 'heardOn', 'namesOn', 'chanName', 'distOn', 'units', 'testMode']) {
     $(id).addEventListener('input', () => { updatePreview(); updateKey(); });
   }
 
@@ -393,7 +402,8 @@
     const names = $('namesOn').checked, hrd = $('heardOn').checked;
     const dist = $('distOn').checked ? ($('units').value === 'km' ? '19.8km' : '12.3mi') : '';
     const r1 = names ? 'Ridge Top' : '5438', r2 = names ? 'Hospital' : 'A8B4';
-    let out = 'You:  ' + (t || 'test') + '\n';
+    const full = $('testMode').value === 'full';
+    let out = 'You:  ' + (full ? (t || 'test') : 'path') + '\n';
     if ($('layout').value === 'split') {
       out += 'Bot:  ' + nm + ': @[You] | 2 hops' + (snr ? ' | snr 6.5' : '') + (dist ? ' | ' + dist : '') + (hrd ? ' | heard 2x' : '') + '\n';
       out += 'Bot:  ' + nm + ': @[You]\n      1A2B' + (names ? ': Downtown' : '') + '\n      5438' + (names ? ': Ridge Top' : '');
@@ -402,6 +412,12 @@
       out += 'Bot:  ' + nm + ': @[You] 2h' + snr + '\n      ' + (names ? 'Downtown > Ridge Top' : '1A2B 5438');
       if (hrd) out += '\n      heard 2x: ' + r1 + ' 6.5, ' + r2 + ' -2';
       if (dist) out += '\n      ' + dist;
+    }
+    if (!full) {
+      const first = $('layout').value === 'split'
+        ? nm + ': @[You] | 2 hops' + (snr ? ' | snr 6.5' : '') + (dist ? ' | ' + dist : '') + (hrd ? ' | heard 2x' : '')
+        : nm + ': @[You] 2h' + snr + (dist ? '\n      ' + dist : '');
+      out = 'You:  ' + (t || 'test') + '\nBot:  ' + first + '\n\n' + out;
     }
     $('preview').textContent = out;
   }
@@ -474,6 +490,7 @@
       out.push('bot screen ' + ($('screenOn').checked ? 'on' : 'off'));
       out.push('bot units ' + $('units').value);
     }
+    if (current.hasTestMode) out.push('bot test ' + $('testMode').value);
     if (current.hasBudget) {
       const bg = parseInt($('budget').value, 10), mh = parseInt($('maxhops').value, 10);
       if (!(bg >= 0 && bg <= 60)) return fail('Airtime budget must be 0 to 60.');
@@ -499,7 +516,7 @@
   }
 
   // ---------- backup / restore (the form only; never the password or a private key)
-  const BACKUP_TEXT = ['nodeName', 'txPower', 'preset', 'radioCustom', 'trigger', 'botName', 'layout', 'cooldown', 'budget', 'maxhops', 'units', 'lat', 'lon'];
+  const BACKUP_TEXT = ['nodeName', 'txPower', 'preset', 'radioCustom', 'trigger', 'botName', 'layout', 'testMode', 'cooldown', 'budget', 'maxhops', 'units', 'lat', 'lon'];
   const BACKUP_CHECK = ['botOn', 'snrOn', 'heardOn', 'namesOn', 'distOn', 'screenOn', 'yieldOn', 'timeOn', 'repeatOn'];
   $('backup').addEventListener('click', () => {
     const data = { format: 'meshcore-testbot-settings', version: 1, fields: {}, checks: {} };

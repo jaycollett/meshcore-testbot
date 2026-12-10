@@ -47,9 +47,10 @@
 // Second option byte (the record's former `reserved` byte). Bits are "off"
 // switches so that a record written by older firmware (0) means the defaults.
 #define BOT_OPT2_DIST_OFF     0x01 // no distance in replies
+#define BOT_OPT2_TEST_FULL    0x02 // "test" also sends the hop list (default: summary only; "path" always does)
 #define BOT_OPT2_SCREEN_OFF   0x04 // do not wake the display on a test
 #define BOT_OPT2_KM           0x08 // distance in km (default miles)
-#define BOT_OPT2_ALL          0x0D
+#define BOT_OPT2_ALL          0x0F
 
 #define BOT_SENDER_MAX        32   // sender name bytes kept for the mention (node names are up to 31)
 #define BOT_SENDER_LOCS       24   // sender locations remembered (RAM only)

@@ -466,6 +466,7 @@ void ChatBot::sendSplit() {
     return;
   }
   noteAnswered();
+  if (pending.brief) return;   // "test": the summary is the whole answer
 
   // Apps read a channel text as "<sender>: <text>", so the hop list carries
   // the bot's name too; otherwise "1A2B: Downtown" would show as from "1A2B".
@@ -513,7 +514,7 @@ void ChatBot::tick() {
   pending.active = false;
   if (!enabled || psk_len == 0 || send == NULL) return;
   if ((opts & BOT_OPT_SPLIT) && pending.kind != BOT_HELP) { sendSplit(); return; }
-  if (opts & BOT_OPT_HEARD) appendHeard(pending.text, sizeof(pending.text));
+  if ((opts & BOT_OPT_HEARD) && !pending.brief) appendHeard(pending.text, sizeof(pending.text));
   {
     HeardEntry list[BOT_HEARD_RING];
     int n = 0;
@@ -824,6 +825,10 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
 
   BotReply kind = classify(text + start);
   if (kind == BOT_NONE && trigger[0] && strcmp(text + start, trigger) == 0) kind = BOT_PATH;
+  // "path" (and "p") always get the hop list; "test" and its other aliases
+  // get the summary only unless `bot test full` is set.
+  const bool wants_path = strcmp(text + start, "path") == 0 || strcmp(text + start, "p") == 0;
+  const bool brief = kind == BOT_PATH && !wants_path && !(opts2 & BOT_OPT2_TEST_FULL);
   if (kind == BOT_NONE) return;
 
   if (kind == BOT_PATH && max_hops && pkt->getPathHashCount() > max_hops) { too_far++; return; }
@@ -842,15 +847,15 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   char from[BOT_SENDER_MAX + 1];
   sanitizeSender(sender, from);
   if (kind == BOT_HELP) {
-    if (trigger[0]) snprintf(reply, sizeof(reply), "Commands: ping, test, %s", trigger);
-    else snprintf(reply, sizeof(reply), "Commands: ping, test");
+    if (trigger[0]) snprintf(reply, sizeof(reply), "Commands: ping, test, path, %s", trigger);
+    else snprintf(reply, sizeof(reply), "Commands: ping, test, path");
   } else {
     const char* nm = name[0] ? name : (node_name && node_name[0] ? node_name : "bot");
     CliBuf buf(reply, sizeof(reply));
     buf.add("%s: @[%s]", nm, from);
     if (kind == BOT_PATH) buf.add(" %uh", (unsigned)pkt->getPathHashCount());
     if (opts & BOT_OPT_SNR) appendSnr(buf, pkt);
-    if (kind == BOT_PATH) {
+    if (kind == BOT_PATH && !brief) {
       buf.addStr("\n");
       appendPath(buf, pkt);
     }
@@ -874,6 +879,7 @@ void ChatBot::onGroupData(const mesh::Packet* pkt, uint8_t type,
   }
   pkt->calculatePacketHash(pending.pkt_hash);
   pending.kind = (uint8_t)kind;
+  pending.brief = brief;
   {
     const char* nm = name[0] ? name : (node_name && node_name[0] ? node_name : "bot");
     snprintf(pending.head, sizeof(pending.head), "%s: @[%s]", nm, from);
@@ -1136,11 +1142,12 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     snprintf(reply, CLI_REPLY_MAX, "OK - %s %s", verb, on ? "on" : "off");
   } else if (strcmp(verb, "opts") == 0) {
     if (!cliNoExtra(p, reply, "Err - usage: bot opts")) return;
-    snprintf(reply, CLI_REPLY_MAX, "bot opts: dist %s, screen %s, units %s, budget %u, maxhops %u, chan %s",
+    snprintf(reply, CLI_REPLY_MAX, "bot opts: dist %s, screen %s, units %s, budget %u, maxhops %u, chan %s, test %s",
              bot.hasOption2(BOT_OPT2_DIST_OFF) ? "off" : "on",
              bot.hasOption2(BOT_OPT2_SCREEN_OFF) ? "off" : "on", bot.hasOption2(BOT_OPT2_KM) ? "km" : "mi",
              (unsigned)bot.getBudget(), (unsigned)bot.getMaxHops(),
-             bot.getChanName()[0] ? bot.getChanName() : bot.getPskLen() ? "(key)" : "(none)");
+             bot.getChanName()[0] ? bot.getChanName() : bot.getPskLen() ? "(key)" : "(none)",
+             bot.hasOption2(BOT_OPT2_TEST_FULL) ? "full" : "brief");
   } else if (strcmp(verb, "dist") == 0 || strcmp(verb, "screen") == 0) {
     const uint8_t bit = verb[0] == 'd' ? BOT_OPT2_DIST_OFF : BOT_OPT2_SCREEN_OFF;
     char* arg = nextToken(&p);
@@ -1180,6 +1187,13 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     }
     if (v < 1 || v > BOT_LOG_SIZE) { strcpy(reply, usage); return; }
     if (!bot.formatLogEntry(v, reply, CLI_REPLY_MAX)) snprintf(reply, CLI_REPLY_MAX, "bot log: no entry %d", v);
+  } else if (strcmp(verb, "test") == 0) {
+    char* arg = nextToken(&p);
+    const char* usage = "Err - usage: bot test brief|full";
+    if (!cliNoExtra(p, reply, usage)) return;
+    if (arg == NULL || (strcmp(arg, "brief") != 0 && strcmp(arg, "full") != 0)) { strcpy(reply, usage); return; }
+    bot.setOption2(BOT_OPT2_TEST_FULL, arg[0] == 'f');
+    snprintf(reply, CLI_REPLY_MAX, "OK - test %s", arg);
   } else if (strcmp(verb, "units") == 0) {
     char* arg = nextToken(&p);
     const char* usage = "Err - usage: bot units mi|km";
@@ -1213,6 +1227,6 @@ void botCLI(ChatBot& bot, const char* command, char* reply) {
     bot.setCooldown((uint16_t)v);
     snprintf(reply, CLI_REPLY_MAX, "OK - cooldown %us", v);
   } else {
-    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats");
+    snprintf(reply, CLI_REPLY_MAX, "Err - usage: on|off|name|chan|trigger|test|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats");
   }
 }

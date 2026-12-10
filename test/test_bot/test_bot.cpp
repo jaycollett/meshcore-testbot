@@ -80,6 +80,7 @@ struct BotTest : public ::testing::Test {
     bot.setOption(BOT_OPT_SPLIT, false);
     bot.setOption2(BOT_OPT2_DIST_OFF, true);
     bot.setBudget(0);
+    bot.setOption2(BOT_OPT2_TEST_FULL, true);   // the older tests use "test" for the full reply
     bot.setCooldown(0);
   }
 
@@ -341,10 +342,10 @@ TEST_F(BotTest, HelpHasNoMentionLine) {
   arm();
   feed("Alice", "help");
   ASSERT_EQ(sends, 1);
-  EXPECT_EQ(sent_text, "Commands: ping, test");
+  EXPECT_EQ(sent_text, "Commands: ping, test, path");
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "h");
-  EXPECT_EQ(sent_text, "Commands: ping, test");
+  EXPECT_EQ(sent_text, "Commands: ping, test, path");
   feed("Alice", "help me");
   EXPECT_EQ(sends, 2);
 }
@@ -530,9 +531,9 @@ TEST_F(BotTest, CliRejectsBothChanFormsAndBadValues) {
   EXPECT_EQ(cli("bot chan #"), "Err - chan name must be 1..15 chars");
   EXPECT_EQ(cli("bot chan 0123"), "Err - psk must be 32 or 64 hex digits");
   EXPECT_EQ(cli("bot name thisnameiswaytoolongtofit"), "Err - name must be 1..16 chars");
-  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats");
-  EXPECT_EQ(cli("bot nonsense"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats");
-  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats");
+  EXPECT_EQ(cli("bot hops 2"), "Err - usage: on|off|name|chan|trigger|test|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats");
+  EXPECT_EQ(cli("bot nonsense"), "Err - usage: on|off|name|chan|trigger|test|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats");
+  EXPECT_EQ(cli("bot tips reset"), "Err - usage: on|off|name|chan|trigger|test|layout|snr|heard|names|yield|time|dist|screen|units|cooldown|budget|maxhops|opts|log|stats");
   EXPECT_EQ(cli("bot on junk"), "Err - usage: bot on|off");
 }
 
@@ -644,7 +645,7 @@ TEST_F(BotTest, SnrSuffixOnTestAndPingButNotHelp) {
   EXPECT_EQ(sent_text, "NodeName: @[Alice] snr -7.5");
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "help");
-  EXPECT_EQ(sent_text, "Commands: ping, test");
+  EXPECT_EQ(sent_text, "Commands: ping, test, path");
 }
 
 TEST_F(BotTest, SnrQuarterStepsFormatExactly) {
@@ -846,7 +847,7 @@ TEST_F(BotTest, OwnStyleRepliesAndChatterNeverTrigger) {
   arm();
   bot.setOption(BOT_OPT_SNR, true);
   expectSilent({ "NodeName: @[Alice] 0h snr 10", "@[Alice] 3h", "snr", "testing", "multitest",
-                 "Commands: ping, test" });
+                 "Commands: ping, test, path" });
 }
 
 TEST_F(BotTest, CustomTriggerAnswersLikeTestAndIsCaseInsensitive) {
@@ -862,7 +863,7 @@ TEST_F(BotTest, CustomTriggerAnswersLikeTestAndIsCaseInsensitive) {
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   expectSilentAfter(2, { "radiocheck please", "radio", "xradiocheck" });
   feed("Alice", "help");
-  EXPECT_EQ(sent_text, "Commands: ping, test, radiocheck");
+  EXPECT_EQ(sent_text, "Commands: ping, test, path, radiocheck");
 }
 
 TEST_F(BotTest, TriggerValidationAndCli) {
@@ -1120,7 +1121,7 @@ TEST_F(BotTest, SplitLayoutDirectAndPingSendOneMessage) {
   EXPECT_EQ(all_sent[1].first, "NodeName: @[Alice] | snr 10");
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "help");
-  EXPECT_EQ(sent_text, "Commands: ping, test");
+  EXPECT_EQ(sent_text, "Commands: ping, test, path");
   g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
   feed("Alice", "test", 1, { 0x54 });
   EXPECT_EQ(all_sent[all_sent.size() - 2].first, "NodeName: @[Alice] | 1 hop | snr 10");
@@ -1322,14 +1323,14 @@ TEST_F(GeoBotTest, OlderNamesFileWithoutLocationsStillLoads) {
 
 TEST_F(GeoBotTest, OptionsRoundTripAndOldRecordsMeanDefaults) {
   armGeo();
-  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 0, maxhops 0, chan (key)");
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 0, maxhops 0, chan (key), test full");
   cli("bot dist off"); cli("bot screen off"); cli("bot units km");
   flushSave();
   ChatBot again;
   again.begin(&fs, this, sendFn, jitterFn);
   CliReplyBuf buf;
   botCLI(again, "opts", buf.reply());
-  EXPECT_STREQ(buf.reply(), "bot opts: dist off, screen off, units km, budget 0, maxhops 0, chan (key)");
+  EXPECT_STREQ(buf.reply(), "bot opts: dist off, screen off, units km, budget 0, maxhops 0, chan (key), test full");
   EXPECT_EQ(cli("bot dist maybe"), "Err - usage: bot dist on|off");
   EXPECT_EQ(cli("bot units furlongs"), "Err - usage: bot units mi|km");
 }
@@ -1584,8 +1585,63 @@ TEST_F(BotTest, FactoryDefaultsAnswerADirectTest) {
   ASSERT_EQ(all_sent.size(), 1u);
   EXPECT_EQ(all_sent[0].first, "NodeName: @[Alice] | direct | snr 10");
   g_mock_millis += 31000;
-  feed("Alice", "test", 2, { 0x1A, 0x2B });
-  ASSERT_EQ(all_sent.size(), 3u);
+  feed("Bob", "test", 2, { 0x1A, 0x2B });      // "test": the summary only
+  ASSERT_EQ(all_sent.size(), 2u);
+  EXPECT_EQ(all_sent[1].first, "NodeName: @[Bob] | 1 hop | snr 10");
+  g_mock_millis += 31000;
+  feed("Carol", "path", 2, { 0x1A, 0x2B });      // "path": summary, then the hop list
+  ASSERT_EQ(all_sent.size(), 4u);
+  EXPECT_EQ(all_sent[3].first, "NodeName: @[Carol]\n1A2B");
+}
+
+TEST_F(GeoBotTest, TestIsBriefAndPathIsFullInBothLayouts) {
+  armGeo();
+  bot.setOption(BOT_OPT_HEARD, true);
+  EXPECT_EQ(cli("bot test brief"), "OK - test brief");
+  // each request comes from a different sender so the copies do not mix
+  const char* brief_words[] = { "test", "t", "mt", "m" };
+  const char* senders[] = { "Ann", "Ben", "Cat", "Dan", "Eve", "Flo" };
+  int k = 0;
+  for (const char* w : brief_words) {
+    all_sent.clear();
+    const char* who = senders[k++];
+    feedRaw(who, w, 2, { 0x1A, 0x2B });
+    rawCopy(bot, who, w, { 0xA8, 0xB4 }, -8);
+    deliver();
+    ASSERT_EQ(all_sent.size(), 1u) << w;
+    EXPECT_EQ(all_sent[0].first, std::string("NodeName: @[") + who + "] | 1 hop | 7.4mi+ | heard 2x") << w;
+    g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  }
+  const char* full_words[] = { "path", "p" };
+  for (const char* w : full_words) {
+    all_sent.clear();
+    const char* who = senders[k++];
+    feed(who, w, 2, { 0x1A, 0x2B });
+    ASSERT_EQ(all_sent.size(), 2u) << w;
+    EXPECT_EQ(all_sent[1].first, std::string("NodeName: @[") + who + "]\n1A2B: Downtown") << w;
+    g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  }
+  cli("bot trigger hello");
+  all_sent.clear();
+  feed("Gus", "hello", 2, { 0x1A, 0x2B });        // the custom word behaves like "test"
+  EXPECT_EQ(all_sent.size(), 1u);
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+
+  bot.setOption(BOT_OPT_SPLIT, false);            // compact layout
+  bot.setOption2(BOT_OPT2_DIST_OFF, true);
+  all_sent.clear();
+  feed("Hal", "test", 2, { 0x1A, 0x2B });
+  ASSERT_EQ(all_sent.size(), 1u);
+  EXPECT_EQ(all_sent[0].first, "NodeName: @[Hal] 1h");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Ivy", "path", 2, { 0x1A, 0x2B });
+  EXPECT_EQ(all_sent[1].first, "NodeName: @[Ivy] 1h\nDowntown");
+
+  EXPECT_EQ(cli("bot test full"), "OK - test full");
+  g_mock_millis += BOT_MIN_INTERVAL_MS + 1;
+  feed("Jo", "test", 2, { 0x1A, 0x2B });
+  EXPECT_EQ(all_sent[2].first, "NodeName: @[Jo] 1h\nDowntown");
+  EXPECT_EQ(cli("bot test loud"), "Err - usage: bot test brief|full");
 }
 
 TEST_F(GeoBotTest, ScreenWakesWhenTheTestArrivesNotWhenTheReplyIsSent) {
@@ -1599,18 +1655,18 @@ TEST_F(GeoBotTest, ScreenWakesWhenTheTestArrivesNotWhenTheReplyIsSent) {
 }
 
 TEST_F(BotTest, HashtagChannelNameIsKeptAndShownButAKeyIsNot) {
-  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan (none)");
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan (none), test brief");
   EXPECT_EQ(cli("bot chan #bottest").substr(0, 11), "OK - chan h");
-  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan #bottest");
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan #bottest, test brief");
   flushSave();
   ChatBot again;
   again.begin(&fs, this, sendFn, jitterFn);
   EXPECT_STREQ(again.getChanName(), "#bottest");
 
   cli((std::string("bot chan ") + HEX16).c_str());
-  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan (key)");
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan (key), test brief");
   cli("bot chan off");
-  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan (none)");
+  EXPECT_EQ(cli("bot opts"), "bot opts: dist on, screen on, units mi, budget 20, maxhops 0, chan (none), test brief");
 }
 
 TEST_F(BotTest, OlderRecordGainsTheChannelNameWhenTheSameChannelIsSetAgain) {
